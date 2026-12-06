@@ -11,7 +11,23 @@
     color: #111;
   }
   button {
+    cursor: pointer;
+  }
+  #refresh {
     float: right;
+  }
+  .alias-box {
+    background: #f0f4f8;
+    border: 1px solid #d0d7de;
+    padding: 12px;
+    margin: 12px 0;
+    border-radius: 4px;
+  }
+  .alias-box input {
+    font: inherit;
+    padding: 4px 8px;
+    width: 260px;
+    margin-right: 8px;
   }
   section {
     border-left: 1px solid #ddd;
@@ -43,5 +59,11 @@
 </style>
 <button id="refresh">Refresh</button>
 <h1>ModCDP</h1>
+<div class="alias-box">
+  <label for="profile-alias"><strong>Profile Alias:</strong></label>
+  <input id="profile-alias" type="text" placeholder="e.g. Dabbido AIR, TUHH, Edge Work" />
+  <button id="save-alias">Save Alias</button>
+  <span id="alias-status"></span>
+</div>
 <pre id="out">Loading...</pre>
 <script type="module" src="options.js"></script>

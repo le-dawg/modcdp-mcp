@@ -6,11 +6,28 @@ import {
   type CdpEventMessage,
   type CdpResponseMessage,
 } from "../types/modcdp.js";
+import { resolveProfileIdentity } from "../identity/profile_identity.js";
 import { DownstreamTransport } from "./DownstreamTransport.js";
 import { z } from "zod";
 
-const DEFAULT_REVERSE_BRIDGE_RECONNECT_INTERVAL_MS = 2_000;
-const DEFAULT_REVERSE_BRIDGE_URL = "ws://127.0.0.1:29292";
+declare const MODCDP_BRIDGE_PORT: number | undefined;
+
+const DEFAULT_REVERSE_BRIDGE_RECONNECT_INTERVAL_MS = 1_000;
+const MAX_REVERSE_BRIDGE_RECONNECT_INTERVAL_MS = 30_000;
+const HEALTHY_CONNECTION_RESET_MS = 10_000;
+const DEFAULT_BRIDGE_PORT = typeof MODCDP_BRIDGE_PORT === "number" ? MODCDP_BRIDGE_PORT : 29292;
+const DEFAULT_REVERSE_BRIDGE_URL = `ws://127.0.0.1:${DEFAULT_BRIDGE_PORT}`;
+
+export function computeReconnectDelayMs(
+  attempt: number,
+  baseDelayMs = DEFAULT_REVERSE_BRIDGE_RECONNECT_INTERVAL_MS,
+  maxDelayMs = MAX_REVERSE_BRIDGE_RECONNECT_INTERVAL_MS,
+  randFn: () => number = Math.random,
+): number {
+  const exp = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, Math.max(0, attempt)));
+  const jitter = 0.75 + randFn() * 0.5;
+  return Math.round(exp * jitter);
+}
 
 const ReverseWSDownstreamTransportConfigSchema = z
   .object({
@@ -19,60 +36,27 @@ const ReverseWSDownstreamTransportConfigSchema = z
   })
   .strict();
 
-/**
- * Owns the reverse WebSocket downstream connection from the extension service
- * worker back to a waiting ModCDP client/proxy.
- *
- * This class owns only reversews-specific lifecycle: socket creation,
- * reconnect scheduling, hello messages, command-message decoding, CDP response
- * writing, event-message forwarding, and stop semantics. It does not own
- * ModCDP command registration, routing, middleware, upstream target/session
- * state, native messaging, or NATS protocol handling.
- *
- * Lifecycle:
- * 1. `start()` records the desired endpoint/reconnect interval and opens one
- *    WebSocket if none is already open or connecting.
- * 2. `open` sends the reverse hello and asks the server to keep the extension
- *    service worker alive.
- * 3. `message` parses client CDP commands and delegates execution through the
- *    injected `handleCommand` callback.
- * 4. `error`/`close` drops the active socket reference and schedules reconnect
- *    while an endpoint is still configured.
- * 5. `stop()` clears the endpoint and reconnect timer, then closes the socket.
- */
 class ReverseWSDownstreamTransport extends DownstreamTransport {
   readonly name = "reversews" as const;
   config: z.infer<typeof ReverseWSDownstreamTransportConfigSchema> = ReverseWSDownstreamTransportConfigSchema.parse({});
 
-  // True after start configures the reversews endpoint. Cleared by stop and read
-  // by reconnect scheduling/status.
   private started = false;
-
-  // Active reversews socket. Set by connect, cleared by error/close/stop, read
-  // by start and emit.
   private socket: WebSocket | null = null;
-
-  // Pending reconnect timer. Set by scheduleReconnect, cleared by stop or when
-  // the timer fires.
   private reconnect_timer: ReturnType<typeof setTimeout> | null = null;
+  private healthy_reset_timer: ReturnType<typeof setTimeout> | null = null;
+  private reconnect_attempt = 0;
+  private storage_listener_registered = false;
 
-  // Periodic heartbeat ping timer to ensure quiet sockets stay active.
-  private heartbeat_timer: ReturnType<typeof setInterval> | null = null;
-
-  // Request object -> WebSocket that sent it. Written by handleMessage and read
-  // by sendResponse so responses go only to the originating downstream client.
   private readonly socket_from_request = new WeakMap<CdpCommandMessage, WebSocket>();
 
-  /** True when the reversews socket is currently open and can receive events. */
   get connected() {
     return this.socket?.readyState === WebSocket.OPEN;
   }
 
-  /** Configure and start the reversews downstream connection. */
   start(endpoint?: string, config: z.input<typeof ReverseWSDownstreamTransportConfigSchema> = {}) {
     this.config = ReverseWSDownstreamTransportConfigSchema.parse({
       ...config,
-      downstream_reversews_url: endpoint,
+      ...(endpoint ? { downstream_reversews_url: endpoint } : {}),
     });
     if (!/^wss?:\/\//i.test(this.config.downstream_reversews_url)) {
       throw new Error(
@@ -80,6 +64,7 @@ class ReverseWSDownstreamTransport extends DownstreamTransport {
       );
     }
     this.started = true;
+    this.registerStorageAliasListener();
     void this.connect(this.config.downstream_reversews_url).catch(() => {
       this.scheduleReconnect();
     });
@@ -90,12 +75,10 @@ class ReverseWSDownstreamTransport extends DownstreamTransport {
     };
   }
 
-  /** Start polling for reversews clients using the shipped extension default. */
   startPollingForClients() {
     return this.start();
   }
 
-  /** Stop reconnecting and close the active reversews socket. */
   stop(reason = "stopped") {
     const downstream_reversews_url = this.started ? this.config.downstream_reversews_url : null;
     this.started = false;
@@ -103,10 +86,11 @@ class ReverseWSDownstreamTransport extends DownstreamTransport {
       clearTimeout(this.reconnect_timer);
       this.reconnect_timer = null;
     }
-    if (this.heartbeat_timer) {
-      clearInterval(this.heartbeat_timer);
-      this.heartbeat_timer = null;
+    if (this.healthy_reset_timer) {
+      clearTimeout(this.healthy_reset_timer);
+      this.healthy_reset_timer = null;
     }
+    this.reconnect_attempt = 0;
     const socket = this.socket;
     this.socket = null;
     if (socket?.readyState === WebSocket.OPEN || socket?.readyState === WebSocket.CONNECTING) {
@@ -115,7 +99,6 @@ class ReverseWSDownstreamTransport extends DownstreamTransport {
     return { downstream_reversews_url, stopped: true, reason };
   }
 
-  /** Send one CDP response to the reversews client that sent the request. */
   sendResponse(request: CdpCommandMessage, response: CdpResponseMessage) {
     const socket = this.socket_from_request.get(request);
     if (socket?.readyState !== WebSocket.OPEN) return false;
@@ -124,14 +107,12 @@ class ReverseWSDownstreamTransport extends DownstreamTransport {
     return true;
   }
 
-  /** Send one CDP event message to the connected reversews client. */
   sendEvent(message: CdpEventMessage) {
     if (this.socket?.readyState !== WebSocket.OPEN) return 0;
     this.socket.send(JSON.stringify(message));
     return 1;
   }
 
-  /** Return generic status without exposing reversews-specific state to ModCDPServer. */
   status() {
     return {
       connected: this.connected,
@@ -139,14 +120,62 @@ class ReverseWSDownstreamTransport extends DownstreamTransport {
     };
   }
 
+  private registerStorageAliasListener() {
+    if (this.storage_listener_registered) return;
+    const onChanged = globalThis.chrome?.storage?.onChanged;
+    if (!onChanged?.addListener) return;
+    this.storage_listener_registered = true;
+    onChanged.addListener((changes, areaName) => {
+      if (areaName !== "local" || !changes.modcdp_profile_alias) return;
+      if (this.socket?.readyState === WebSocket.OPEN) {
+        void this.sendHello(this.socket);
+      }
+    });
+  }
+
+  private async sendHello(ws: WebSocket) {
+    try {
+      const identity = await resolveProfileIdentity();
+      if (ws.readyState !== WebSocket.OPEN) return;
+      ws.send(
+        JSON.stringify({
+          type: "modcdp.reverse.hello",
+          role: "extension-service-worker",
+          version: 1,
+          instance_id: identity.instance_id,
+          session_nonce: identity.session_nonce,
+          browser: identity.browser_tag,
+          browser_tag: identity.browser_tag,
+          browser_brand: identity.browser_brand,
+          browser_version: identity.browser_version,
+          extension_id: identity.extension_id,
+          ext_version: identity.ext_version,
+          build_hash: identity.build_hash,
+          email: identity.email,
+          gaia_id: identity.gaia_id,
+          profile_alias: identity.profile_alias,
+          user_agent: identity.user_agent,
+        }),
+      );
+    } catch {
+      // Socket close/error handler will schedule reconnect if needed
+    }
+  }
+
   private scheduleReconnect() {
     if (!this.started) return;
     if (this.reconnect_timer) return;
+    const delayMs = computeReconnectDelayMs(
+      this.reconnect_attempt,
+      this.config.reconnect_interval_ms,
+      MAX_REVERSE_BRIDGE_RECONNECT_INTERVAL_MS,
+    );
+    this.reconnect_attempt += 1;
     this.reconnect_timer = setTimeout(() => {
       this.reconnect_timer = null;
       if (!this.started) return;
       void this.connect(this.config.downstream_reversews_url).catch(() => {});
-    }, this.config.reconnect_interval_ms);
+    }, delayMs);
   }
 
   private async connect(endpoint: string) {
@@ -160,44 +189,32 @@ class ReverseWSDownstreamTransport extends DownstreamTransport {
     const ws = new WebSocket(endpoint);
     this.socket = ws;
     ws.addEventListener("open", () => {
-      ws.send(
-        JSON.stringify({
-          type: "modcdp.reverse.hello",
-          role: "extension-service-worker",
-          version: 1,
-          extension_id: globalThis.chrome?.runtime?.id ?? null,
-        }),
-      );
-
-      // Periodic keepalive ping every 5 seconds to keep connection fresh
-      if (this.heartbeat_timer) {
-        clearInterval(this.heartbeat_timer);
+      if (this.healthy_reset_timer) {
+        clearTimeout(this.healthy_reset_timer);
       }
-      this.heartbeat_timer = setInterval(() => {
-        if (this.socket?.readyState === WebSocket.OPEN) {
-          try {
-            this.socket.send(JSON.stringify({ type: "ping" }));
-          } catch {
-            // Ignore send failures; error/close handler cleans up
-          }
+      this.healthy_reset_timer = setTimeout(() => {
+        if (this.socket === ws && ws.readyState === WebSocket.OPEN) {
+          this.reconnect_attempt = 0;
         }
-      }, 5_000);
+      }, HEALTHY_CONNECTION_RESET_MS);
+      void this.sendHello(ws);
     });
     ws.addEventListener("message", (event) => {
+      this.reconnect_attempt = 0;
       void this.handleMessage(ws, event.data);
     });
     ws.addEventListener("error", () => {
-      if (this.heartbeat_timer) {
-        clearInterval(this.heartbeat_timer);
-        this.heartbeat_timer = null;
+      if (this.healthy_reset_timer) {
+        clearTimeout(this.healthy_reset_timer);
+        this.healthy_reset_timer = null;
       }
       if (this.socket === ws) this.socket = null;
       this.scheduleReconnect();
     });
     ws.addEventListener("close", () => {
-      if (this.heartbeat_timer) {
-        clearInterval(this.heartbeat_timer);
-        this.heartbeat_timer = null;
+      if (this.healthy_reset_timer) {
+        clearTimeout(this.healthy_reset_timer);
+        this.healthy_reset_timer = null;
       }
       if (this.socket === ws) this.socket = null;
       this.scheduleReconnect();
@@ -212,4 +229,8 @@ class ReverseWSDownstreamTransport extends DownstreamTransport {
   }
 }
 
-export { DEFAULT_REVERSE_BRIDGE_RECONNECT_INTERVAL_MS, ReverseWSDownstreamTransport };
+export {
+  DEFAULT_REVERSE_BRIDGE_RECONNECT_INTERVAL_MS,
+  MAX_REVERSE_BRIDGE_RECONNECT_INTERVAL_MS,
+  ReverseWSDownstreamTransport,
+};

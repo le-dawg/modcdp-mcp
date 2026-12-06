@@ -10,7 +10,7 @@
     - Ensure `extension/tsconfig.json` and `extension/package.json` typecheck cleanly without missing module imports.
     - Observable done state: All 11 restored `.ts` files exist under `extension/src/` and `npx tsc --noEmit` (or `esbuild` bundle check) resolves all internal imports with zero missing-file errors.
 
-  - [ ] 1.2 Coalesce offscreen keepalive to 25s and add profile identity + jittered WS backoff in `extension/src/`
+  - [x] 1.2 Coalesce offscreen keepalive to 25s and add profile identity + jittered WS backoff in `extension/src/`
     - _Boundary: ExtensionTransportAndIdentity_
     - _Depends: 1.1_
     - _Requirements: 1.5, 2.1, 2.2, 4.1, 4.5_
