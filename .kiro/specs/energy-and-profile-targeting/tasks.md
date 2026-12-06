@@ -48,7 +48,7 @@
     - Create `internal/broker/profile_resolver_test.go` to test all matching tiers and ambiguity cases.
     - Observable done state: `go test ./internal/broker -run TestProfileResolver -v` passes for exact, diacritic substring (`"Dabbido AIR"` → `"Dabbidō (everything AIR)"`), typo fallback (`"Dabido AIR"`), and `AMBIGUOUS_PROFILE` cases.
 
-  - [ ] 2.2 Implement macOS Chromium `Local State` + `Local Extension Settings` UUID correlation (`internal/broker/local_state_darwin.go`)
+  - [x] 2.2 Implement macOS Chromium `Local State` + `Local Extension Settings` UUID correlation (`internal/broker/local_state_darwin.go`)
     - _Boundary: BrokerLocalStateCorrelator_
     - _Depends: 2.1_
     - _Requirements: 4.2, 4.3, 4.4_
