@@ -20,7 +20,7 @@
     - Create `extension/src/pages/options.ts` and update `extension/base/options.html` to query `"modcdp.config.status"` (replacing broken `"modcdp.options.status"`) and provide an input + save button for `modcdp_profile_alias`.
     - Observable done state: `ReverseWSDownstreamTransport.ts` emits all `ProfileIdentity` fields on handshake with jittered backoff, `offscreen_keepalive.ts` uses `25_000` ms, and `options.ts` queries `"modcdp.config.status"`.
 
-  - [ ] 1.3 Implement native debugger-free `Mod.*` handlers and 30s idle `chrome.debugger.detach()` in `extension/src/`
+  - [x] 1.3 Implement native debugger-free `Mod.*` handlers and 30s idle `chrome.debugger.detach()` in `extension/src/`
     - _Boundary: ExtensionServerHandlers_
     - _Depends: 1.1, 1.2_
     - _Requirements: 2.3, 2.4, 2.5, 3.1, 3.2, 3.3, 3.4, 3.5_

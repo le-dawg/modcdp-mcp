@@ -8,9 +8,12 @@ import type { CdpCommandMessage, CdpDebuggeeCommandParams, ProtocolPayload, Prot
 import { DEFAULT_CLIENT_CDP_SEND_TIMEOUT_MS } from "../types/modcdp.js";
 import { UpstreamTransport, type TargetRoute } from "./UpstreamTransport.js";
 
+const DEFAULT_IDLE_DETACH_TIMEOUT_MS = 30_000;
+
 const ChromeDebuggerUpstreamTransportConfigSchema = z.object({
   upstream_mode: z.literal("chromedebugger").default("chromedebugger"),
   upstream_cdp_send_timeout_ms: z.number().positive().default(DEFAULT_CLIENT_CDP_SEND_TIMEOUT_MS),
+  idle_detach_timeout_ms: z.number().positive().default(DEFAULT_IDLE_DETACH_TIMEOUT_MS),
 });
 type ChromeDebuggerUpstreamTransportConfig = z.infer<typeof ChromeDebuggerUpstreamTransportConfigSchema>;
 
@@ -69,6 +72,10 @@ class ChromeDebuggerUpstreamTransport extends UpstreamTransport {
   // Installed chrome.debugger detach listener for this service-worker lifetime.
   // Non-null means native detach events are clearing attached-debuggee state.
   private debugger_onDetach_listener: ((source: chrome.debugger.Debuggee, reason?: string) => void) | null = null;
+
+  // Idle timer that automatically detaches all chrome.debugger targets after
+  // 30s of inactivity so Chrome's DevTools agent does not burn CPU/battery.
+  private idle_detach_timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(config: z.input<typeof ChromeDebuggerUpstreamTransportConfigSchema> = {}) {
     super();
@@ -226,6 +233,7 @@ class ChromeDebuggerUpstreamTransport extends UpstreamTransport {
   }
 
   private async attachDebuggee(debuggee: chrome.debugger.Debuggee) {
+    this.resetIdleDetachTimer();
     const key = JSON.stringify(debuggee);
     if (this.attached_debuggees.has(key)) return;
     const chrome_api = globalThis.chrome;
@@ -249,6 +257,47 @@ class ChromeDebuggerUpstreamTransport extends UpstreamTransport {
       ),
     );
     this.attached_debuggees.add(key);
+    this.resetIdleDetachTimer();
+  }
+
+  private resetIdleDetachTimer() {
+    if (this.idle_detach_timer) {
+      clearTimeout(this.idle_detach_timer);
+      this.idle_detach_timer = null;
+    }
+    const timeoutMs = this.config?.idle_detach_timeout_ms ?? DEFAULT_IDLE_DETACH_TIMEOUT_MS;
+    this.idle_detach_timer = setTimeout(() => {
+      this.idle_detach_timer = null;
+      void this.detachAllDebuggees();
+    }, timeoutMs);
+  }
+
+  async detachAllDebuggees(): Promise<number> {
+    if (this.idle_detach_timer) {
+      clearTimeout(this.idle_detach_timer);
+      this.idle_detach_timer = null;
+    }
+    const keys = [...this.attached_debuggees];
+    this.attached_debuggees.clear();
+    this.targetId_from_sessionId.clear();
+    const chrome_api = globalThis.chrome;
+    if (!chrome_api?.debugger?.detach) return 0;
+    let detachedCount = 0;
+    for (const key of keys) {
+      try {
+        const debuggee = JSON.parse(key) as chrome.debugger.Debuggee;
+        await new Promise<void>((resolve) => {
+          chrome_api.debugger.detach(debuggee, () => {
+            void chrome_api.runtime?.lastError;
+            resolve();
+          });
+        });
+        detachedCount += 1;
+      } catch {
+        // Ignore already-detached or closed targets
+      }
+    }
+    return detachedCount;
   }
 
   private installEventListener() {
@@ -292,6 +341,7 @@ class ChromeDebuggerUpstreamTransport extends UpstreamTransport {
     method: string,
     params: Record<string, unknown> = {},
   ): Promise<ProtocolResult> {
+    this.resetIdleDetachTimer();
     const chrome_api = globalThis.chrome;
     return new Promise<ProtocolResult>((resolve, reject) =>
       chrome_api.debugger.sendCommand(debuggee, method, params, (result) => {

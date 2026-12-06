@@ -14,6 +14,7 @@ import { routeFor } from "../translate/translate.js";
 import { ChromeDebuggerUpstreamTransport } from "../transport/ChromeDebuggerUpstreamTransport.js";
 import { DownstreamTransportSet } from "../transport/DownstreamTransportSet.js";
 import { ReverseWSDownstreamTransport } from "../transport/ReverseWSDownstreamTransport.js";
+import { executeNativeModMethod, isNativeModMethod } from "./native_mod_handlers.js";
 
 import { modCDPToJSON } from "../types/toJSON.js";
 import type {
@@ -164,7 +165,9 @@ class ModCDPServer {
       this.registerChromeLifecycleEvents();
       await this.client.connect();
       if (this.client.upstream.config.upstream_mode === "ws") await this.client.router.start();
-      await this.client.upstream.getTargets();
+      if (globalThis.chrome?.debugger?.getTargets) {
+        await this.client.upstream.getTargets().catch(() => {});
+      }
     }
     void this.ensureOffscreenKeepAlive();
     this.downstream.startPollingForClients();
@@ -282,17 +285,17 @@ class ModCDPServer {
     const types = this.types;
     params = types.parseCommandParams(method, params);
     if (method === "Mod.configure") {
-      /*
-       * Mod.configure is the bootstrap command for the service-worker server.
-       * It may be the first request received over a downstream-only transport
-       * such as reversews/nativemessaging/nats, before this server has applied
-       * the caller's upstream/router config. Params and results still go
-       * through CDPTypes exactly like every other command; only execution is
-       * handled directly so the configure payload can install the remote
-       * registry entries used by later service-worker commands.
-       */
       await this.configure(ModCDPConfigureParamsSchema.parse(params));
       return types.parseCommandResult(method, params) as ProtocolResult;
+    }
+    if (isNativeModMethod(method)) {
+      const nativeResult = await executeNativeModMethod(method, params);
+      const filteredResult = await this.runMiddleware("response", method, nativeResult, {
+        cdpSessionId,
+        request: { ...request, params },
+        response: { result: nativeResult },
+      });
+      return types.parseCommandResult(method, filteredResult) as ProtocolResult;
     }
     let result;
     const command = types.custom_commands.get(method);
@@ -343,7 +346,9 @@ class ModCDPServer {
     if (this.started_at !== null) {
       await this.client.connect();
       if (this.client.upstream.config.upstream_mode === "ws") await this.client.router.start();
-      await this.client.upstream.getTargets();
+      if (globalThis.chrome?.debugger?.getTargets) {
+        await this.client.upstream.getTargets().catch(() => {});
+      }
     }
     return this;
   }
