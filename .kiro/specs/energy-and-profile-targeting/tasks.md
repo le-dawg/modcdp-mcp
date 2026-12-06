@@ -2,7 +2,7 @@
 
 ## Task List
 
-- [ ] 1. Restore complete TypeScript source tree and unify `esbuild` extension pipeline
+- [x] 1. Restore complete TypeScript source tree and unify `esbuild` extension pipeline
   - [x] 1.1 (P) Extract missing core TypeScript modules from `extension/base/modcdp/service_worker.js.map` into `extension/src/`
     - _Boundary: ExtensionBuildPipeline_
     - _Requirements: 6.1_
@@ -29,7 +29,7 @@
     - Update `extension/src/service_worker.ts` to wire `ModCDPServer` with `ChromeDebuggerUpstreamTransport`, `ReverseWSDownstreamTransport`, and offscreen keepalive initialization.
     - Observable done state: Calling any of the 10 `Mod.*` methods executes with zero `chrome.debugger.attach` calls, while `Mod.evaluate` triggers auto-detach after the idle timeout.
 
-  - [ ] 1.4 Rewrite `scripts/build-extensions.mjs` to compile `extension/src/` via `esbuild` and update `tests/extension-build.test.mjs`
+  - [x] 1.4 Rewrite `scripts/build-extensions.mjs` to compile `extension/src/` via `esbuild` and update `tests/extension-build.test.mjs`
     - _Boundary: ExtensionBuildPipeline_
     - _Depends: 1.2, 1.3_
     - _Requirements: 6.2, 6.3, 6.4_
