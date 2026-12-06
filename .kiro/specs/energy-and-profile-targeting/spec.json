@@ -1,0 +1,23 @@
+{
+  "feature_name": "energy-and-profile-targeting",
+  "project_description": "Mitigate Apple Silicon energy drains (multi-profile WebSocket eviction loops, 1s/5s/10s stacked timers, and persistent chrome.debugger attachment on static/common tools), implement zero-osascript multi-browser/multi-profile targeting with automatic Local State + storage UUID correlation, Unicode NFD diacritic-insensitive 3-tier matching, native debugger-free MV3 command handlers, and a unified TypeScript/esbuild extension pipeline, and consolidate all MacBook (dawgctor's den) repo/worktree/binary/extension/skill locations.",
+  "created_at": "2026-12-05T11:38:00Z",
+  "updated_at": "2026-12-06T17:23:00Z",
+  "language": "en",
+  "phase": "tasks-generated",
+  "approvals": {
+    "requirements": {
+      "generated": true,
+      "approved": true
+    },
+    "design": {
+      "generated": true,
+      "approved": true
+    },
+    "tasks": {
+      "generated": true,
+      "approved": true
+    }
+  },
+  "ready_for_implementation": true
+}
