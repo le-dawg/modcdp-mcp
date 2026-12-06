@@ -53,8 +53,9 @@ func DefaultBrowserDataDirs() map[string]string {
 
 // NewProfileCorrelator creates a ProfileCorrelator with optional custom user-data directories (for testing).
 func NewProfileCorrelator(customDirs map[string]string) *ProfileCorrelator {
-	dirs := make(map[string]string)
-	if len(customDirs) > 0 {
+	var dirs map[string]string
+	if customDirs != nil {
+		dirs = make(map[string]string, len(customDirs))
 		for k, v := range customDirs {
 			dirs[strings.ToLower(strings.TrimSpace(k))] = v
 		}
@@ -275,13 +276,21 @@ func (c *ProfileCorrelator) Correlate(meta ProfileMetadata) ProfileMetadata {
 					matchingDirs = append(matchingDirs, dir)
 				}
 			}
-			if len(matchingDirs) == 1 {
+			if len(matchingDirs) == 1 && meta.ProfileName == "" && meta.ProfileDir == "" {
 				dir := matchingDirs[0]
 				return applyInfoCache(meta, brand, dir, infoCache[dir])
 			}
-			if len(matchingDirs) > 1 {
+			if len(matchingDirs) >= 1 {
+				// If hello already specified ProfileName or ProfileDir, check if one of matchingDirs matches it
+				for _, dir := range matchingDirs {
+					info := infoCache[dir]
+					if (meta.ProfileDir != "" && meta.ProfileDir == dir) ||
+						(meta.ProfileName != "" && NormalizeForMatch(meta.ProfileName) == NormalizeForMatch(info.Name)) {
+						return applyInfoCache(meta, brand, dir, info)
+					}
+				}
 				// Even when multiple profiles share the same GAIA account and LevelDB hasn't flushed yet,
-				// populate common GAIA metadata without guessing ProfileDir/ProfileName.
+				// populate common GAIA metadata without overwriting ProfileDir/ProfileName.
 				first := infoCache[matchingDirs[0]]
 				if meta.GaiaName == "" && first.GaiaName != "" {
 					meta.GaiaName = first.GaiaName

@@ -38,7 +38,7 @@
     - Update `tests/extension-build.test.mjs` to assert `25000`ms keepalive, new manifest permissions, `"modcdp.config.status"` in `options.js`, and zero `nats.ws` references.
     - Observable done state: `npm run build:extensions` and `node --test tests/extension-build.test.mjs` exit 0.
 
-- [ ] 2. Implement macOS `Local State` correlation, NFD 3-tier profile matcher, and multi-slot Go broker
+- [x] 2. Implement macOS `Local State` correlation, NFD 3-tier profile matcher, and multi-slot Go broker
   - [x] 2.1 (P) Implement Unicode NFD diacritic-stripping and 3-tier profile resolver (`internal/broker/profile_resolver.go`)
     - _Boundary: BrokerProfileResolver_
     - _Requirements: 5.1, 5.2, 5.4_
@@ -57,7 +57,7 @@
     - Include fallback correlation by `(browser_brand, email, gaia_id)` when LevelDB files have not flushed to disk yet, and re-attempt disk correlation on `list_profiles` / resolution calls.
     - Observable done state: `go test ./internal/broker -run TestLocalStateCorrelation -v` passes for signed-in profiles, shared-GAIA profiles (`Default`, `Profile 2`, `Profile 15`), and unsigned profiles (`Profile 14` `"PHD/Career Profile"`).
 
-  - [ ] 2.3 Upgrade `internal/broker/broker.go` and `cmd/modcdp-mcp/main.go` to multi-slot registry, 25s heartbeat, and discovery fan-out
+  - [x] 2.3 Upgrade `internal/broker/broker.go` and `cmd/modcdp-mcp/main.go` to multi-slot registry, 25s heartbeat, and discovery fan-out
     - _Boundary: BrokerCore_
     - _Depends: 2.1, 2.2_
     - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.6, 2.2, 2.6, 4.6, 5.3_

@@ -169,8 +169,20 @@ func TestSocketPathAccessor(t *testing.T) {
 
 func TestBrokerRFC6455PingPong(t *testing.T) {
 	sock := freeSock(t)
-	b := startBroker(t, 29882, 29883, sock)
-	_ = b
+	b := broker.New(broker.Config{
+		MainPort:          29882,
+		DevPort:           29883,
+		SocketPath:        sock,
+		HeartbeatInterval: 200 * time.Millisecond,
+		HeartbeatEvictAge: 2 * time.Second,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	t.Cleanup(b.Stop)
+	if err := b.Start(ctx); err != nil {
+		t.Fatalf("broker.Start: %v", err)
+	}
+	time.Sleep(60 * time.Millisecond)
 
 	wsURL := "ws://127.0.0.1:29882"
 	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
@@ -197,14 +209,16 @@ func TestBrokerRFC6455PingPong(t *testing.T) {
 
 	// Perform hello handshake
 	hello := map[string]interface{}{
-		"type":              "hello",
+		"type":              "modcdp.reverse.hello",
 		"browser_tag":       "main",
+		"instance_id":       "uuid-ping-pong-test",
 		"extension_version": "0.2.0",
 		"session_nonce":     time.Now().UnixNano(),
 	}
 	if err := conn.WriteJSON(hello); err != nil {
 		t.Fatalf("write hello: %v", err)
 	}
+	time.Sleep(60 * time.Millisecond)
 
 	// Verify status is READY
 	resp := ipcStatus(t, sock)
@@ -213,13 +227,13 @@ func TestBrokerRFC6455PingPong(t *testing.T) {
 		t.Fatalf("expected state READY, got %v", mainMap["state"])
 	}
 
-	// Wait up to 12s for broker's 10s ticker ping
+	// Wait up to 2s for broker's ticker ping
 	select {
 	case tag := <-pingReceived:
 		if tag != "main" {
 			t.Fatalf("expected ping payload 'main', got %q", tag)
 		}
-	case <-time.After(12 * time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for RFC 6455 ping from broker")
 	}
 
@@ -291,3 +305,155 @@ func TestBrokerOriginValidation(t *testing.T) {
 		t.Fatalf("expected HTTP 403 Forbidden for foreign extension, got %d", resp5.StatusCode)
 	}
 }
+
+func ipcCall(t *testing.T, sockPath string, req map[string]interface{}) map[string]interface{} {
+	t.Helper()
+	conn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		t.Fatalf("ipc dial: %v", err)
+	}
+	defer conn.Close()
+	b, _ := json.Marshal(req)
+	conn.Write(append(b, '\n'))
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 65536)
+	n, err := conn.Read(buf)
+	if err != nil {
+		t.Fatalf("ipc read: %v", err)
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(buf[:n], &resp); err != nil {
+		t.Fatalf("ipc unmarshal (%s): %v", string(buf[:n]), err)
+	}
+	return resp
+}
+
+func TestBrokerMultiSlotConcurrencyAndDiscoveryFanOut(t *testing.T) {
+	sock := freeSock(t)
+	_ = startBroker(t, 29862, 29863, sock)
+	wsURL := "ws://127.0.0.1:29862"
+
+	connectProfile := func(instanceID, profileName, email string, tabs []map[string]interface{}) *websocket.Conn {
+		c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+		if err != nil {
+			t.Fatalf("dial %s: %v", instanceID, err)
+		}
+		hello := map[string]interface{}{
+			"type":          "modcdp.reverse.hello",
+			"browser":       "main",
+			"instance_id":   instanceID,
+			"browser_brand": "chrome",
+			"profile_name":  profileName,
+			"email":         email,
+			"session_nonce": time.Now().UnixNano(),
+		}
+		if err := c.WriteJSON(hello); err != nil {
+			t.Fatalf("hello %s: %v", instanceID, err)
+		}
+		go func() {
+			for {
+				_, raw, err := c.ReadMessage()
+				if err != nil {
+					return
+				}
+				var msg map[string]interface{}
+				if err := json.Unmarshal(raw, &msg); err != nil {
+					continue
+				}
+				id, hasID := msg["id"]
+				if !hasID {
+					continue
+				}
+				method, _ := msg["method"].(string)
+				switch method {
+				case "Mod.findTabsByTitle":
+					_ = c.WriteJSON(map[string]interface{}{
+						"id":     id,
+						"result": tabs,
+					})
+				case "Mod.getActiveTab":
+					if len(tabs) > 0 {
+						_ = c.WriteJSON(map[string]interface{}{
+							"id":     id,
+							"result": tabs[0],
+						})
+					}
+				case "Mod.focusTab":
+					_ = c.WriteJSON(map[string]interface{}{
+						"id":     id,
+						"result": map[string]interface{}{"focused": true, "instance": instanceID},
+					})
+				}
+			}
+		}()
+		return c
+	}
+
+	c1 := connectProfile("uuid-air-1", "Dabbidō (everything AIR)", "fukksta69@gmail.com", []map[string]interface{}{
+		{"id": 101, "title": "TradingView BTCUSDT", "url": "https://tradingview.com"},
+	})
+	defer c1.Close()
+
+	c2 := connectProfile("uuid-bew-2", "Bewerbungen", "fukksta69@gmail.com", []map[string]interface{}{
+		{"id": 202, "title": "LinkedIn Jobs", "url": "https://linkedin.com"},
+	})
+	defer c2.Close()
+
+	c3 := connectProfile("uuid-phd-3", "PHD/Career Profile", "", []map[string]interface{}{
+		{"id": 303, "title": "ArXiv Paper", "url": "https://arxiv.org"},
+	})
+	defer c3.Close()
+
+	time.Sleep(80 * time.Millisecond)
+
+	// 1. list_profiles must return all 3 simultaneously connected profiles on port 29862
+	listResp := ipcCall(t, sock, map[string]interface{}{"action": "list_profiles"})
+	profiles, ok := listResp["profiles"].([]interface{})
+	if !ok || len(profiles) != 3 {
+		t.Fatalf("expected 3 connected profiles in list_profiles, got: %v", listResp)
+	}
+
+	// 2. Discovery fan-out: Mod.findTabsByTitle with browser="any" aggregates tabs from all 3 profiles
+	// and stamps each tab with its owning profile metadata.
+	fanOutResp := ipcCall(t, sock, map[string]interface{}{
+		"action":  "send",
+		"browser": "any",
+		"method":  "Mod.findTabsByTitle",
+		"params":  map[string]interface{}{"title_pattern": ".*"},
+	})
+	tabsList, ok := fanOutResp["result"].([]interface{})
+	if !ok || len(tabsList) != 3 {
+		t.Fatalf("expected 3 aggregated tabs from discovery fan-out, got: %v", fanOutResp)
+	}
+	for _, item := range tabsList {
+		tabMap, _ := item.(map[string]interface{})
+		profMap, hasProf := tabMap["profile"].(map[string]interface{})
+		if !hasProf || profMap["slot_id"] == "" {
+			t.Fatalf("expected each fan-out tab to be stamped with profile metadata, got: %v", tabMap)
+		}
+	}
+
+	// 3. Action method with browser="any" when 3 profiles are connected must fail with AMBIGUOUS_PROFILE
+	ambigResp := ipcCall(t, sock, map[string]interface{}{
+		"action":  "send",
+		"browser": "any",
+		"method":  "Mod.focusTab",
+		"params":  map[string]interface{}{"tab_id": 101},
+	})
+	errObj, hasErr := ambigResp["error"].(map[string]interface{})
+	if !hasErr || errObj["code"] != "AMBIGUOUS_PROFILE" {
+		t.Fatalf("expected AMBIGUOUS_PROFILE error on action method with browser=any, got: %v", ambigResp)
+	}
+
+	// 4. Diacritic-insensitive targeting ("Dabbido AIR") routes uniquely to c1 and returns resolved_slot_id
+	focusResp := ipcCall(t, sock, map[string]interface{}{
+		"action":  "send",
+		"browser": "Dabbido AIR",
+		"method":  "Mod.focusTab",
+		"params":  map[string]interface{}{"tab_id": 101},
+	})
+	if focusResp["resolved_slot_id"] != "chrome:dabbido-everything-air" {
+		t.Fatalf("expected resolved_slot_id=chrome:dabbido-everything-air, got: %v", focusResp)
+	}
+}
+

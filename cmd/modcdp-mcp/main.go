@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -13,6 +14,19 @@ import (
 
 const version = "0.2.0"
 
+func parseBrokerConfig(args []string) broker.Config {
+	fs := flag.NewFlagSet("modcdp-mcp", flag.ContinueOnError)
+	mainPort := fs.Int("main-port", broker.DefaultMainPort, "WebSocket port for main browser profile connections")
+	devPort := fs.Int("dev-port", broker.DefaultDevPort, "WebSocket port for dev browser profile connections")
+	socketPath := fs.String("socket-path", broker.BrokerSockPath, "Unix domain socket path for broker IPC")
+	_ = fs.Parse(args)
+	return broker.Config{
+		MainPort:   *mainPort,
+		DevPort:    *devPort,
+		SocketPath: *socketPath,
+	}
+}
+
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
@@ -20,22 +34,18 @@ func main() {
 			fmt.Println("modcdp-mcp " + version)
 			return
 		case "broker":
-			// Sub-command: run broker only (used for auto-spawn)
-			runBrokerOnly()
+			// Sub-command: run broker only (used for auto-spawn and LaunchAgent)
+			runBrokerOnly(os.Args[2:])
 			return
 		}
 	}
 
 	// Default: run as MCP server (stdio) with embedded broker
-	runMCPServer()
+	runMCPServer(os.Args[1:])
 }
 
-func runBrokerOnly() {
-	cfg := broker.Config{
-		MainPort:   broker.DefaultMainPort,
-		DevPort:    broker.DefaultDevPort,
-		SocketPath: broker.BrokerSockPath,
-	}
+func runBrokerOnly(args []string) {
+	cfg := parseBrokerConfig(args)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
@@ -48,12 +58,8 @@ func runBrokerOnly() {
 	<-ctx.Done()
 }
 
-func runMCPServer() {
-	cfg := broker.Config{
-		MainPort:   broker.DefaultMainPort,
-		DevPort:    broker.DefaultDevPort,
-		SocketPath: broker.BrokerSockPath,
-	}
+func runMCPServer(args []string) {
+	cfg := parseBrokerConfig(args)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
@@ -67,7 +73,7 @@ func runMCPServer() {
 	}
 
 	// Run MCP server over stdio; blocks until stdin closes
-	if err := mcp.RunMcpServer(os.Stdin, os.Stdout, broker.BrokerSockPath); err != nil {
+	if err := mcp.RunMcpServer(os.Stdin, os.Stdout, cfg.SocketPath); err != nil {
 		fmt.Fprintf(os.Stderr, "modcdp-mcp: serve error: %v\n", err)
 		os.Exit(1)
 	}

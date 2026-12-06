@@ -2,8 +2,8 @@
 bin/
 dist/
 dist-extension/
-modcdp-mcp
-modcdp-mcp-*
+/modcdp-mcp
+/modcdp-mcp-*
 *.exe
 *.dylib
 *.so
