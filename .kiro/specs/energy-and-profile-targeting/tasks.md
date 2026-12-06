@@ -3,7 +3,7 @@
 ## Task List
 
 - [ ] 1. Restore complete TypeScript source tree and unify `esbuild` extension pipeline
-  - [ ] 1.1 (P) Extract missing core TypeScript modules from `extension/base/modcdp/service_worker.js.map` into `extension/src/`
+  - [x] 1.1 (P) Extract missing core TypeScript modules from `extension/base/modcdp/service_worker.js.map` into `extension/src/`
     - _Boundary: ExtensionBuildPipeline_
     - _Requirements: 6.1_
     - Recover the 11 missing TypeScript source files (`translate/translate.ts`, `transport/UpstreamTransport.ts`, `transport/WSUpstreamTransport.ts`, `transport/ChromeDebuggerUpstreamTransport.ts`, `transport/NativeMessagingDownstreamTransport.ts`, `transport/NATSDownstreamTransport.ts`, `launcher/BrowserLauncher.ts`, `launcher/NoneBrowserLauncher.ts`, `router/AutoSessionRouter.ts`, `injector/ExtensionInjector.ts`, `client/ModCDPClient.ts`) from `extension/base/modcdp/service_worker.js.map` (`sourcesContent`) into `extension/src/`.

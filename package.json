@@ -7,15 +7,16 @@
   },
   "scripts": {
     "test": "node --test --test-concurrency=1 tests/*.test.mjs",
-
     "build:extensions": "node scripts/build-extensions.mjs",
     "register": "node scripts/register-harnesses.mjs",
     "onboard": "node scripts/onboard.mjs",
     "uninstall": "node scripts/uninstall.mjs"
   },
   "devDependencies": {
+    "@types/chrome": "^0.3.10",
     "esbuild": "^0.25.0",
     "typescript": "^5.8.0",
-    "ws": "^8.18.0"
+    "ws": "^8.18.0",
+    "zod": "^4.6.7"
   }
 }

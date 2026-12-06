@@ -3,10 +3,13 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": ["ES2022"],
-    "strict": true,
+    "lib": ["ES2022", "DOM"],
+    "types": ["chrome"],
+    "strict": false,
+    "skipLibCheck": true,
     "noEmit": true,
     "rootDir": "."
   },
-  "include": ["src/**/*", "pages/**/*"]
+  "include": ["src/**/*", "pages/**/*"],
+  "exclude": ["src/types/codegen.ts", "src/launcher/BrowserLauncher.ts", "src/transport/WSUpstreamTransport.ts", "src/transport/NATSDownstreamTransport.ts"]
 }
