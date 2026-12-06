@@ -39,7 +39,7 @@
     - Observable done state: `npm run build:extensions` and `node --test tests/extension-build.test.mjs` exit 0.
 
 - [ ] 2. Implement macOS `Local State` correlation, NFD 3-tier profile matcher, and multi-slot Go broker
-  - [ ] 2.1 (P) Implement Unicode NFD diacritic-stripping and 3-tier profile resolver (`internal/broker/profile_resolver.go`)
+  - [x] 2.1 (P) Implement Unicode NFD diacritic-stripping and 3-tier profile resolver (`internal/broker/profile_resolver.go`)
     - _Boundary: BrokerProfileResolver_
     - _Requirements: 5.1, 5.2, 5.4_
     - Create `internal/broker/profile_resolver.go` defining `ProfileMetadata`, `NormalizeForMatch(s string) string` (stripping Unicode diacritics so `Dabbidō` → `dabbido`, lowercasing, and tokenizing), and `MatchSlots(query string, slots []*BrowserSlot, isDiscovery bool) ([]*BrowserSlot, error)`.

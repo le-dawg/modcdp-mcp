@@ -42,6 +42,8 @@ const (
 	ErrBrowserConnecting  BrokerError = "BROWSER_CONNECTING"
 	ErrSessionStale       BrokerError = "SESSION_STALE"
 	ErrEvalTimeout        BrokerError = "EVAL_TIMEOUT"
+	ErrAmbiguousProfile   BrokerError = "AMBIGUOUS_PROFILE"
+	ErrProfileNotFound    BrokerError = "PROFILE_NOT_FOUND"
 )
 
 func (e BrokerError) Error() string { return string(e) }
@@ -80,6 +82,13 @@ type BrowserSlot struct {
 	sessionNonce int64
 	lastActivity time.Time
 	info         map[string]interface{}
+	meta         ProfileMetadata
+}
+
+func (s *BrowserSlot) Meta() ProfileMetadata {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.meta
 }
 
 func (s *BrowserSlot) State() BrowserState {
