@@ -86,7 +86,7 @@
     - Build the Go binary (`go build -o modcdp-mcp ./cmd/modcdp-mcp`) and extensions (`npm run build:extensions`), then run `go test ./...` and `npm test`.
     - Observable done state: `go build ./cmd/modcdp-mcp`, `npm run build:extensions`, `go test ./...`, and `npm test` all exit 0 with zero failures.
 
-- [ ] 4. Deploy canonical binary/extensions in-place, clear runtime caches/logs, and synchronize skills
+- [x] 4. Deploy canonical binary/extensions in-place, clear runtime caches/logs, and synchronize skills
   - [x] 4.1 Deploy canonical binary/extensions in-place, truncate bloated broker log, and clear cached MCP schemas
     - _Boundary: FilesystemCleanupAndDeploy_
     - _Depends: 3.2_
@@ -96,7 +96,7 @@
     - Truncate `/tmp/modcdp-broker.log` (`22.7 MB` → `0 B`), clear stale schema cache `/Users/thedawgctor/.gemini/antigravity-cli/mcp/modcdp/`, and restart the `com.dawgctor.modcdp-broker` LaunchAgent.
     - Observable done state: Only `/Users/thedawgctor/.local/bin/modcdp-mcp` exists as an executable binary on disk, `/tmp/modcdp-broker.log` is `<1 MB`, and `com.dawgctor.modcdp-broker` is running the updated binary.
 
-  - [ ] 4.2 Update and synchronize `modcdp-browser/SKILL.md` across canonical repo and global skill directories
+  - [x] 4.2 Update and synchronize `modcdp-browser/SKILL.md` across canonical repo and global skill directories
     - _Boundary: SkillSynchronization_
     - _Depends: 3.1, 4.1_
     - _Requirements: 7.5_
