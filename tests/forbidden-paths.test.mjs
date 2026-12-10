@@ -5,10 +5,20 @@ import { readFile } from "node:fs/promises";
 import { execSync } from "node:child_process";
 import path from "node:path";
 import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const HOME = process.env.HOME;
 const EXT_BASE = path.join(HOME, ".config", "modcdp-mcp", "extensions");
-const BIN = path.join(HOME, ".local", "bin", "modcdp-mcp");
+
+function resolveModcdpBin() {
+  if (process.env.MODCDP_BIN) return process.env.MODCDP_BIN;
+  const localBin = path.join(ROOT, "modcdp-mcp");
+  if (existsSync(localBin)) return localBin;
+  return path.join(HOME, ".local", "bin", "modcdp-mcp");
+}
+
+const BIN = resolveModcdpBin();
 
 const FORBIDDEN = [
   "/Users/thedawgctor/Desktop/tempfuk/terminal-help",
@@ -17,8 +27,12 @@ const FORBIDDEN = [
 
 const BUILT_FILES = [
   path.join(EXT_BASE, "main", "modcdp", "service_worker.js"),
+  path.join(EXT_BASE, "main", "offscreen", "offscreen_keepalive.js"),
+  path.join(EXT_BASE, "main", "options.js"),
   path.join(EXT_BASE, "main", "manifest.json"),
   path.join(EXT_BASE, "dev", "modcdp", "service_worker.js"),
+  path.join(EXT_BASE, "dev", "offscreen", "offscreen_keepalive.js"),
+  path.join(EXT_BASE, "dev", "options.js"),
   path.join(EXT_BASE, "dev", "manifest.json"),
 ];
 
@@ -36,7 +50,7 @@ test("built extension files contain no forbidden scratch paths", async () => {
 
 test("binary strings contain no forbidden legacy module name", () => {
   if (!existsSync(BIN)) {
-    throw new Error(`Binary not found at ${BIN} — run: go build -o ~/.local/bin/modcdp-mcp ./cmd/modcdp-mcp/`);
+    throw new Error(`Binary not found at ${BIN} — run: go build -o ./modcdp-mcp ./cmd/modcdp-mcp/`);
   }
   const binStrings = execSync(`strings "${BIN}"`, { encoding: "utf8" });
   const forbidden = "github.com/modcdp/modcdp-harness";

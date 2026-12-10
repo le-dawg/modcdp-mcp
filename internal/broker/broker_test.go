@@ -14,7 +14,6 @@ import (
 	"github.com/dawgctor/modcdp-mcp/internal/broker"
 )
 
-
 func freeSock(t *testing.T) string {
 	t.Helper()
 	// macOS Unix socket paths are limited to 104 characters; t.TempDir() is too long.
@@ -22,7 +21,6 @@ func freeSock(t *testing.T) string {
 	t.Cleanup(func() { os.Remove(p) })
 	return p
 }
-
 
 func startBroker(t *testing.T, mainPort, devPort int, sockPath string) *broker.Broker {
 	t.Helper()
@@ -457,3 +455,160 @@ func TestBrokerMultiSlotConcurrencyAndDiscoveryFanOut(t *testing.T) {
 	}
 }
 
+func freeTCPPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("freeTCPPort: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	return port
+}
+
+func TestBrokerFindTabsByTitleObjectWrapperFanOutAndSingleSlot(t *testing.T) {
+	sock := freeSock(t)
+	mainPort := freeTCPPort(t)
+	devPort := freeTCPPort(t)
+	_ = startBroker(t, mainPort, devPort, sock)
+	wsURL := "ws://127.0.0.1:" + strconv.Itoa(mainPort)
+
+	connectWrappedTabsProfile := func(instanceID, brand, profileName, email string, respPayload interface{}) *websocket.Conn {
+		c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+		if err != nil {
+			t.Fatalf("dial %s: %v", instanceID, err)
+		}
+		hello := map[string]interface{}{
+			"type":          "modcdp.reverse.hello",
+			"browser":       "main",
+			"instance_id":   instanceID,
+			"browser_brand": brand,
+			"profile_name":  profileName,
+			"email":         email,
+			"session_nonce": time.Now().UnixNano(),
+		}
+		if err := c.WriteJSON(hello); err != nil {
+			t.Fatalf("hello %s: %v", instanceID, err)
+		}
+		go func() {
+			for {
+				_, raw, err := c.ReadMessage()
+				if err != nil {
+					return
+				}
+				var msg map[string]interface{}
+				if err := json.Unmarshal(raw, &msg); err != nil {
+					continue
+				}
+				id, hasID := msg["id"]
+				if !hasID {
+					continue
+				}
+				if method, _ := msg["method"].(string); method == "Mod.findTabsByTitle" {
+					_ = c.WriteJSON(map[string]interface{}{
+						"id":     id,
+						"result": respPayload,
+					})
+				}
+			}
+		}()
+		return c
+	}
+
+	c1 := connectWrappedTabsProfile(
+		"uuid-wrap-air",
+		"chrome",
+		"Dabbidō (everything AIR)",
+		"air@test.local",
+		map[string]interface{}{
+			"tabs": []map[string]interface{}{
+				{"id": 101, "title": "GitHub PR #1", "url": "https://github.com/1", "windowId": 1, "active": true},
+				{"id": 102, "title": "GitHub PR #2", "url": "https://github.com/2", "windowId": 1, "active": false},
+			},
+		},
+	)
+	defer c1.Close()
+
+	c2 := connectWrappedTabsProfile(
+		"uuid-wrap-edge",
+		"edge",
+		"Work Edge",
+		"work@test.local",
+		map[string]interface{}{
+			"tabs": []map[string]interface{}{
+				{"id": 201, "title": "GitHub Edge", "url": "https://github.com/edge", "windowId": 2, "active": true},
+			},
+		},
+	)
+	defer c2.Close()
+
+	c3 := connectWrappedTabsProfile(
+		"uuid-wrap-empty",
+		"chrome",
+		"Empty Profile",
+		"empty@test.local",
+		map[string]interface{}{
+			"tabs": []map[string]interface{}{},
+		},
+	)
+	defer c3.Close()
+
+	time.Sleep(80 * time.Millisecond)
+
+	// 1. Multi-slot fan-out must unwrap {"tabs": [...]} from each profile into a flat array of 3 stamped tabs
+	fanOutResp := ipcCall(t, sock, map[string]interface{}{
+		"action":  "send",
+		"browser": "any",
+		"method":  "Mod.findTabsByTitle",
+		"params":  map[string]interface{}{"title_pattern": "GitHub"},
+	})
+	tabsList, ok := fanOutResp["result"].([]interface{})
+	if !ok || len(tabsList) != 3 {
+		t.Fatalf("expected 3 unwrapped tabs from multi-slot {tabs: [...]} fan-out, got: %#v", fanOutResp)
+	}
+	seenSlots := map[string]int{}
+	for _, item := range tabsList {
+		tabMap, ok := item.(map[string]interface{})
+		if !ok {
+			t.Fatalf("expected tab object, got %T: %#v", item, item)
+		}
+		if _, hasNestedTabs := tabMap["tabs"]; hasNestedTabs {
+			t.Fatalf("multi-slot fan-out failed to unwrap {tabs: [...]} wrapper: %#v", tabMap)
+		}
+		profMap, hasProf := tabMap["profile"].(map[string]interface{})
+		if !hasProf || profMap["slot_id"] == "" {
+			t.Fatalf("expected stamped profile on unwrapped tab, got: %#v", tabMap)
+		}
+		slotID, _ := profMap["slot_id"].(string)
+		seenSlots[slotID]++
+	}
+	if seenSlots["chrome:dabbido-everything-air"] != 2 || seenSlots["edge:work-edge"] != 1 {
+		t.Fatalf("unexpected per-profile tab distribution: %#v", seenSlots)
+	}
+
+	// 2. Single-slot discovery must preserve {"tabs": [...]} shape and stamp each inner tab (not the wrapper)
+	singleResp := ipcCall(t, sock, map[string]interface{}{
+		"action":  "send",
+		"browser": "Dabbido AIR",
+		"method":  "Mod.findTabsByTitle",
+		"params":  map[string]interface{}{"title_pattern": "GitHub"},
+	})
+	singleResMap, ok := singleResp["result"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected single-slot result map {tabs: [...]}, got %T: %#v", singleResp["result"], singleResp)
+	}
+	if _, wrapperStamped := singleResMap["profile"]; wrapperStamped {
+		t.Fatalf("outer {tabs} wrapper must NOT be stamped with profile: %#v", singleResMap)
+	}
+	innerTabs, ok := singleResMap["tabs"].([]interface{})
+	if !ok || len(innerTabs) != 2 {
+		t.Fatalf("expected 2 inner tabs in single-slot {tabs: [...]}, got: %#v", singleResMap)
+	}
+	for _, item := range innerTabs {
+		tabMap, _ := item.(map[string]interface{})
+		profMap, hasProf := tabMap["profile"].(map[string]interface{})
+		if !hasProf || profMap["slot_id"] != "chrome:dabbido-everything-air" {
+			t.Fatalf("expected inner tab stamped with chrome:dabbido-everything-air, got: %#v", tabMap)
+		}
+	}
+}

@@ -962,6 +962,14 @@ func stampTabObject(rawTab interface{}, meta ProfileMetadata) interface{} {
 	return cloned
 }
 
+func stampTabSlice(items []interface{}, meta ProfileMetadata) []interface{} {
+	out := make([]interface{}, 0, len(items))
+	for _, item := range items {
+		out = append(out, stampTabObject(item, meta))
+	}
+	return out
+}
+
 func extractTabsFromResult(result interface{}, meta ProfileMetadata) ([]interface{}, interface{}) {
 	// If result is a JSON-encoded string (e.g., from Mod.evaluate fallback), try decoding it
 	if str, ok := result.(string); ok {
@@ -973,12 +981,18 @@ func extractTabsFromResult(result interface{}, meta ProfileMetadata) ([]interfac
 
 	switch v := result.(type) {
 	case []interface{}:
-		out := make([]interface{}, 0, len(v))
-		for _, item := range v {
-			out = append(out, stampTabObject(item, meta))
-		}
+		out := stampTabSlice(v, meta)
 		return out, out
 	case map[string]interface{}:
+		if rawTabs, hasTabs := v["tabs"].([]interface{}); hasTabs {
+			stampedTabs := stampTabSlice(rawTabs, meta)
+			cloned := make(map[string]interface{}, len(v))
+			for k, val := range v {
+				cloned[k] = val
+			}
+			cloned["tabs"] = stampedTabs
+			return stampedTabs, cloned
+		}
 		stamped := stampTabObject(v, meta)
 		return []interface{}{stamped}, stamped
 	default:

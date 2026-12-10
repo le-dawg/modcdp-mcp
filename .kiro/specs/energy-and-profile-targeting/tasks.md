@@ -67,7 +67,7 @@
     - Update `handleSendRequest` to resolve target slots via `MatchSlots`, fan out discovery methods (`Mod.findTabsByTitle`, `Mod.getActiveTab`) across all matching ready slots in parallel while stamping each returned tab with `profile` metadata, and return `ResolvedSlotID` in `IpcResponse` for single-slot action methods.
     - Observable done state: `go test ./internal/broker/... -v` passes all existing and new multi-slot concurrency, fan-out, and ambiguity tests.
 
-- [ ] 3. Upgrade MCP tool definitions, fallback slot pinning, and end-to-end verification
+- [x] 3. Upgrade MCP tool definitions, fallback slot pinning, and end-to-end verification
   - [x] 3.1 Expand `internal/mcp/tools.go` and `internal/mcp/server.go` with 12 profile-aware tools and fallback slot pinning
     - _Boundary: MCPServerAndTools_
     - _Depends: 2.3_
@@ -78,7 +78,7 @@
     - Create `internal/mcp/tools_test.go` covering all 12 tools, parameter validation, and fallback slot pinning.
     - Observable done state: `go test ./... -v` passes all broker and MCP unit tests.
 
-  - [ ] 3.2 Update Node.js E2E test suite (`tests/*.test.mjs`) and verify full build + test matrix
+  - [x] 3.2 Update Node.js E2E test suite (`tests/*.test.mjs`) and verify full build + test matrix
     - _Boundary: E2EVerification_
     - _Depends: 1.4, 2.3, 3.1_
     - _Requirements: 1.1, 2.6, 5.3, 5.4, 6.4_

@@ -1,104 +1,444 @@
-// tests/broker.test.mjs — tests broker binary dual browser WS connections and IPC routing
+// tests/broker.test.mjs — tests broker multi-profile WS connections, nonce superseding, Local State correlation, and IPC routing
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 
-const binPath = path.join(process.env.HOME, ".local", "bin", "modcdp-mcp");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+let sockSeq = 0;
 
-test("Broker connects dual browsers, enforces handshake, routes commands over IPC", async () => {
-  // Start broker process
-  const child = spawn(binPath, ["broker"], {
-    stdio: ["pipe", "pipe", "pipe"],
+function resolveModcdpBin() {
+  if (process.env.MODCDP_BIN) return process.env.MODCDP_BIN;
+  const localBin = path.join(ROOT, "modcdp-mcp");
+  if (existsSync(localBin)) return localBin;
+  return path.join(process.env.HOME, ".local", "bin", "modcdp-mcp");
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
   });
+}
 
-  // Wait for socket to become available
-  const sockPath = "/tmp/modcdp-broker.sock";
-  let connected = false;
-  for (let i = 0; i < 30; i++) {
+function sendIpc(sockPath, req) {
+  return new Promise((resolve, reject) => {
+    const client = net.createConnection(sockPath, () => {
+      client.write(JSON.stringify(req) + "\n");
+    });
+    let buf = "";
+    client.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      const idx = buf.indexOf("\n");
+      if (idx >= 0) {
+        const line = buf.slice(0, idx).trim();
+        client.end();
+        try {
+          resolve(JSON.parse(line));
+        } catch (err) {
+          reject(err);
+        }
+      }
+    });
+    client.on("error", reject);
+  });
+}
+
+async function waitForSocket(sockPath, child) {
+  for (let i = 0; i < 60; i++) {
+    if (child.exitCode !== null) {
+      throw new Error(`Broker exited prematurely with code ${child.exitCode}`);
+    }
     try {
-      const s = net.createConnection(sockPath);
       await new Promise((resolve, reject) => {
-        s.on("connect", () => { s.end(); resolve(); });
+        const s = net.createConnection(sockPath);
+        s.on("connect", () => {
+          s.end();
+          resolve();
+        });
         s.on("error", reject);
       });
-      connected = true;
-      break;
+      return;
     } catch {
       await new Promise((r) => setTimeout(r, 50));
     }
   }
-  assert.ok(connected, "Broker Unix socket should be reachable");
+  throw new Error(`Timed out waiting for broker Unix socket ${sockPath}`);
+}
 
-  // Connect mock Main Chrome
-  const mainWs = new WebSocket("ws://127.0.0.1:29292");
-  await new Promise((r) => mainWs.on("open", r));
-  mainWs.send(JSON.stringify({
-    type: "hello",
-    browser_tag: "main",
-    extension_version: "0.2.0",
-    session_nonce: 1001,
-    build_hash: "hash-main",
-  }));
+async function waitForProfiles(sockPath, expectedCount) {
+  for (let i = 0; i < 60; i++) {
+    const resp = await sendIpc(sockPath, { action: "list_profiles" });
+    if (Array.isArray(resp.profiles) && resp.profiles.length === expectedCount) {
+      return resp.profiles;
+    }
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  const last = await sendIpc(sockPath, { action: "list_profiles" });
+  throw new Error(`Timed out waiting for ${expectedCount} profiles, got: ${JSON.stringify(last)}`);
+}
 
-  mainWs.on("message", (raw) => {
-    const msg = JSON.parse(raw.toString());
-    if (msg.method === "Mod.getActiveTab") {
-      mainWs.send(JSON.stringify({
-        id: msg.id,
-        result: { id: 101, title: "GitHub PR #42", url: "https://github.com/test", active: true },
-      }));
+async function startIsolatedBroker(t) {
+  const binPath = resolveModcdpBin();
+  const mainPort = await getFreePort();
+  const devPort = await getFreePort();
+  const sockPath = `/tmp/modcdp-e2e-b-${process.pid}-${++sockSeq}.sock`;
+  const tempHome = mkdtempSync(path.join(os.tmpdir(), "modcdp-broker-home-"));
+
+  const child = spawn(
+    binPath,
+    ["broker", `--main-port=${mainPort}`, `--dev-port=${devPort}`, `--socket-path=${sockPath}`],
+    {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, HOME: tempHome },
+    }
+  );
+
+  let logs = "";
+  child.stdout.on("data", (d) => {
+    logs += d.toString();
+  });
+  child.stderr.on("data", (d) => {
+    logs += d.toString();
+  });
+
+  t.after(async () => {
+    if (child.exitCode === null) {
+      child.kill("SIGTERM");
+      await new Promise((r) => child.on("exit", r));
+    }
+    rmSync(sockPath, { force: true });
+    rmSync(tempHome, { recursive: true, force: true });
+  });
+
+  await waitForSocket(sockPath, child);
+  return { child, mainPort, devPort, sockPath, tempHome, getLogs: () => logs };
+}
+
+function connectProfileWS(port, helloPayload, onCommand) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+    const closes = [];
+    ws.on("close", (code, reasonBuf) => {
+      closes.push({ code, reason: reasonBuf.toString("utf8") });
+    });
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(raw.toString("utf8"));
+      if (onCommand && msg.id != null) {
+        onCommand(ws, msg);
+      }
+    });
+    ws.on("open", () => {
+      ws.send(JSON.stringify(helloPayload));
+      resolve({ ws, closes });
+    });
+    ws.on("error", reject);
+  });
+}
+
+test("Broker --socket-path/--main-port/--dev-port multi-profile connections, nonce superseding, 1008 stale rejection, fan-out & ambiguity", async (t) => {
+  const { mainPort, devPort, sockPath, getLogs } = await startIsolatedBroker(t);
+  const openSockets = [];
+  t.after(() => {
+    for (const s of openSockets) {
+      try {
+        s.close();
+      } catch {}
     }
   });
 
-  // Connect mock Chrome Dev
-  const devWs = new WebSocket("ws://127.0.0.1:29293");
-  await new Promise((r) => devWs.on("open", r));
-  devWs.send(JSON.stringify({
+  const makeResponder = (profileTag, tabs) => (ws, msg) => {
+    if (msg.method === "Mod.findTabsByTitle") {
+      ws.send(JSON.stringify({ id: msg.id, result: { tabs } }));
+    } else if (msg.method === "Mod.getActiveTab") {
+      ws.send(JSON.stringify({ id: msg.id, result: tabs[0] }));
+    } else if (msg.method === "Mod.focusTab") {
+      ws.send(JSON.stringify({ id: msg.id, result: { focused: true, profileTag, tab_id: msg.params?.tab_id } }));
+    }
+  };
+
+  // Connect 3 simultaneous profiles on mainPort and 1 on devPort
+  const pAir = await connectProfileWS(
+    mainPort,
+    {
+      type: "modcdp.reverse.hello",
+      browser_tag: "main",
+      instance_id: "uuid-air-1111",
+      browser_brand: "chrome",
+      profile_name: "Dabbidō (everything AIR)",
+      email: "air@test.local",
+      session_nonce: 1000,
+      extension_version: "0.2.0",
+      build_hash: "e2e-hash",
+    },
+    makeResponder("air", [
+      { id: 101, title: "GitHub PR #101", url: "https://github.com/101", windowId: 1, active: true },
+      { id: 102, title: "GitHub PR #102", url: "https://github.com/102", windowId: 1, active: false },
+    ])
+  );
+  openSockets.push(pAir.ws);
+
+  const p0x = await connectProfileWS(
+    mainPort,
+    {
+      type: "modcdp.reverse.hello",
+      browser_tag: "main",
+      instance_id: "uuid-0x-2222",
+      browser_brand: "chrome",
+      profile_name: "0x (dawgctor2.0)",
+      email: "0x@test.local",
+      session_nonce: 2000,
+      extension_version: "0.2.0",
+    },
+    makeResponder("0x", [
+      { id: 201, title: "GitHub PR #201", url: "https://github.com/201", windowId: 2, active: true },
+    ])
+  );
+  openSockets.push(p0x.ws);
+
+  const pEdge = await connectProfileWS(
+    mainPort,
+    {
+      type: "modcdp.reverse.hello",
+      browser_tag: "main",
+      instance_id: "uuid-edge-3333",
+      browser_brand: "edge",
+      profile_name: "Work Edge",
+      email: "work@test.local",
+      session_nonce: 3000,
+      extension_version: "0.2.0",
+    },
+    makeResponder("edge", [
+      { id: 301, title: "GitHub Edge #301", url: "https://github.com/301", windowId: 3, active: true },
+    ])
+  );
+  openSockets.push(pEdge.ws);
+
+  const pDev = await connectProfileWS(
+    devPort,
+    {
+      type: "modcdp.reverse.hello",
+      browser_tag: "dev",
+      instance_id: "uuid-dev-4444",
+      browser_brand: "chrome-dev",
+      profile_name: "Daniel Dev",
+      email: "daniel@test.local",
+      session_nonce: 4000,
+      extension_version: "0.2.0",
+    },
+    makeResponder("dev", [
+      { id: 401, title: "Linear Dev #401", url: "https://linear.app/401", windowId: 4, active: true },
+    ])
+  );
+  openSockets.push(pDev.ws);
+
+  const profiles = await waitForProfiles(sockPath, 4);
+  assert.equal(profiles.length, 4);
+  assert.equal(pAir.closes.length, 0);
+  assert.equal(p0x.closes.length, 0);
+  assert.equal(pEdge.closes.length, 0);
+  assert.equal(pDev.closes.length, 0);
+  assert.ok(!getLogs().includes("superseded"), "Must have zero superseded evictions across distinct instance_ids");
+
+  // Backward-compatible status action reports main + dev READY and profiles list
+  const status = await sendIpc(sockPath, { action: "status" });
+  assert.equal(status.main.state, "READY");
+  assert.equal(status.dev.state, "READY");
+  assert.equal(status.profiles.length, 4);
+
+  // Stale nonce (<= 1000) for same instance_id must be rejected with 1008 stale_nonce without disturbing pAir
+  const staleClosePromise = new Promise((resolve) => {
+    const staleWs = new WebSocket(`ws://127.0.0.1:${mainPort}`);
+    staleWs.on("open", () => {
+      staleWs.send(
+        JSON.stringify({
+          type: "modcdp.reverse.hello",
+          browser_tag: "main",
+          instance_id: "uuid-air-1111",
+          browser_brand: "chrome",
+          profile_name: "Dabbidō (everything AIR)",
+          session_nonce: 999,
+        })
+      );
+    });
+    staleWs.on("close", (code, reasonBuf) => resolve({ code, reason: reasonBuf.toString("utf8") }));
+  });
+  const staleClose = await staleClosePromise;
+  assert.equal(staleClose.code, 1008);
+  assert.equal(staleClose.reason, "stale_nonce");
+  assert.equal(pAir.closes.length, 0, "Active slot must not be disturbed by stale_nonce reconnect");
+
+  // Newer nonce (> 1000) for same instance_id supersedes ONLY pAir (1001 "superseded")
+  const pAirOldClosed = new Promise((resolve) => {
+    pAir.ws.once("close", (code, reasonBuf) => resolve({ code, reason: reasonBuf.toString("utf8") }));
+  });
+  const pAirNew = await connectProfileWS(
+    mainPort,
+    {
+      type: "modcdp.reverse.hello",
+      browser_tag: "main",
+      instance_id: "uuid-air-1111",
+      browser_brand: "chrome",
+      profile_name: "Dabbidō (everything AIR)",
+      email: "air@test.local",
+      session_nonce: 1005,
+      extension_version: "0.2.0",
+    },
+    makeResponder("air-new", [
+      { id: 101, title: "GitHub PR #101", url: "https://github.com/101", windowId: 1, active: true },
+      { id: 102, title: "GitHub PR #102", url: "https://github.com/102", windowId: 1, active: false },
+    ])
+  );
+  openSockets.push(pAirNew.ws);
+
+  const oldCloseInfo = await pAirOldClosed;
+  assert.equal(oldCloseInfo.code, 1001);
+  assert.equal(oldCloseInfo.reason, "superseded");
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(p0x.closes.length, 0, "p0x must remain open during pAir superseding");
+  assert.equal(pEdge.closes.length, 0, "pEdge must remain open during pAir superseding");
+  assert.equal(pDev.closes.length, 0, "pDev must remain open during pAir superseding");
+
+  // Discovery fan-out with { tabs: [...] } native response shape unwraps and stamps every tab
+  const fanOut = await sendIpc(sockPath, {
+    action: "send",
+    browser: "any",
+    method: "Mod.findTabsByTitle",
+    params: { title_pattern: ".*" },
+  });
+  assert.ok(Array.isArray(fanOut.result), `Expected array result from fan-out, got: ${JSON.stringify(fanOut)}`);
+  assert.equal(fanOut.result.length, 5);
+  for (const tab of fanOut.result) {
+    assert.equal(tab.tabs, undefined, `Fan-out tab must be unwrapped from { tabs }: ${JSON.stringify(tab)}`);
+    assert.equal(typeof tab.id, "number");
+    assert.ok(tab.profile?.slot_id, `Expected stamped profile.slot_id on tab: ${JSON.stringify(tab)}`);
+    assert.ok(tab.profile?.browser_brand, `Expected stamped profile.browser_brand on tab: ${JSON.stringify(tab)}`);
+  }
+
+  // Action tool with ambiguous query ("any" or "main") rejects with AMBIGUOUS_PROFILE
+  const ambigAny = await sendIpc(sockPath, {
+    action: "send",
+    browser: "any",
+    method: "Mod.focusTab",
+    params: { tab_id: 101 },
+  });
+  assert.equal(ambigAny.error?.code, "AMBIGUOUS_PROFILE");
+
+  const ambigMain = await sendIpc(sockPath, {
+    action: "send",
+    browser: "main",
+    method: "Mod.focusTab",
+    params: { tab_id: 101 },
+  });
+  assert.equal(ambigMain.error?.code, "AMBIGUOUS_PROFILE");
+
+  // Diacritic-insensitive targeting ("Dabbido AIR") resolves to the superseded AIR slot
+  const focused = await sendIpc(sockPath, {
+    action: "send",
+    browser: "Dabbido AIR",
+    method: "Mod.focusTab",
+    params: { tab_id: 101 },
+  });
+  assert.equal(focused.resolved_slot_id, "chrome:dabbido-everything-air");
+  assert.equal(focused.result?.focused, true);
+  assert.equal(focused.result?.profileTag, "air-new");
+});
+
+test("Broker legacy handshake without instance_id falls back to legacy:<portTag>", async (t) => {
+  const { mainPort, devPort, sockPath } = await startIsolatedBroker(t);
+
+  const mainConn = await connectProfileWS(
+    mainPort,
+    {
+      type: "hello",
+      browser_tag: "main",
+      extension_version: "0.2.0",
+      session_nonce: 1001,
+      build_hash: "hash-main",
+    },
+    (ws, msg) => {
+      if (msg.method === "Mod.getActiveTab") {
+        ws.send(JSON.stringify({ id: msg.id, result: { id: 101, title: "Legacy Main Tab", url: "https://github.com/test", active: true } }));
+      }
+    }
+  );
+  const devConn = await connectProfileWS(devPort, {
     type: "hello",
     browser_tag: "dev",
     extension_version: "0.2.0",
     session_nonce: 2001,
     build_hash: "hash-dev",
-  }));
+  });
 
-  await new Promise((r) => setTimeout(r, 50));
+  t.after(() => {
+    mainConn.ws.close();
+    devConn.ws.close();
+  });
 
-  const sendIpc = (req) =>
-    new Promise((resolve, reject) => {
-      const client = net.createConnection(sockPath, () => {
-        client.write(JSON.stringify(req) + "\n");
-      });
-      client.on("data", (data) => {
-        client.end();
-        resolve(JSON.parse(data.toString().trim()));
-      });
-      client.on("error", reject);
-    });
+  const profiles = await waitForProfiles(sockPath, 2);
+  const instanceIds = profiles.map((p) => p.instance_id).sort();
+  assert.deepEqual(instanceIds, ["legacy:dev", "legacy:main"]);
 
-  try {
-    // Status check
-    const status = await sendIpc({ action: "status" });
-    assert.equal(status.main.state, "READY");
-    assert.equal(status.dev.state, "READY");
+  const status = await sendIpc(sockPath, { action: "status" });
+  assert.equal(status.main.state, "READY");
+  assert.equal(status.dev.state, "READY");
 
-    // Command dispatch to Main Chrome
-    const mainResult = await sendIpc({
-      action: "send",
-      browser: "main",
-      method: "Mod.getActiveTab",
-      params: {},
-    });
-    assert.equal(mainResult.result.title, "GitHub PR #42");
-  } finally {
-    mainWs.close();
-    devWs.close();
-    if (child.exitCode === null) {
-      child.kill("SIGTERM");
-      await new Promise((r) => child.on("exit", r));
-    }
-  }
+  const mainRes = await sendIpc(sockPath, {
+    action: "send",
+    browser: "main",
+    method: "Mod.getActiveTab",
+    params: {},
+  });
+  assert.equal(mainRes.result.title, "Legacy Main Tab");
+  assert.equal(mainRes.result.profile.instance_id, "legacy:main");
+});
 
+test("Broker correlates instance_id via Local State and Local Extension Settings LevelDB on disk", async (t) => {
+  const { mainPort, sockPath, tempHome } = await startIsolatedBroker(t);
+
+  const chromeRoot = path.join(tempHome, "Library", "Application Support", "Google", "Chrome");
+  const extSettingsDir = path.join(chromeRoot, "Profile 19", "Local Extension Settings", "mdedooklbnfejodmnhmkdpkaedafkehf");
+  mkdirSync(extSettingsDir, { recursive: true });
+  writeFileSync(
+    path.join(chromeRoot, "Local State"),
+    JSON.stringify({
+      profile: {
+        info_cache: {
+          "Profile 19": {
+            name: "0x (dawgctor2.0)",
+            gaia_name: "0x",
+            user_name: "0xdawgol@test.local",
+            gaia_id: "9988776655",
+          },
+        },
+      },
+    })
+  );
+  writeFileSync(path.join(extSettingsDir, "000003.log"), "binary-leveldb-prefix-uuid-disk-corr-19-suffix");
+
+  const conn = await connectProfileWS(mainPort, {
+    type: "modcdp.reverse.hello",
+    browser_tag: "main",
+    browser_brand: "chrome",
+    instance_id: "uuid-disk-corr-19",
+    session_nonce: 5000,
+  });
+  t.after(() => conn.ws.close());
+
+  const profiles = await waitForProfiles(sockPath, 1);
+  assert.equal(profiles[0].profile_dir, "Profile 19");
+  assert.equal(profiles[0].profile_name, "0x (dawgctor2.0)");
+  assert.equal(profiles[0].email, "0xdawgol@test.local");
+  assert.equal(profiles[0].slot_id, "chrome:0x-dawgctor2-0");
 });
