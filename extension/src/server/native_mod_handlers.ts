@@ -3,6 +3,8 @@
 
 import type { ProtocolParams, ProtocolResult } from "../types/modcdp.js";
 
+declare const MODCDP_BUILD_HASH: string | undefined;
+
 const NATIVE_MOD_METHODS = new Set<string>([
   "Mod.getActiveTab",
   "Mod.findTabsByTitle",
@@ -14,6 +16,7 @@ const NATIVE_MOD_METHODS = new Set<string>([
   "Mod.navigateTab",
   "Mod.reloadTab",
   "Mod.closeTab",
+  "Mod.reloadSelf",
 ]);
 
 export function isNativeModMethod(method: string): boolean {
@@ -437,6 +440,27 @@ async function handleCloseTab(params: Record<string, unknown>): Promise<Protocol
   };
 }
 
+async function handleReloadSelf(params: Record<string, unknown>): Promise<ProtocolResult> {
+  const runtimeApi = globalThis.chrome?.runtime;
+  if (typeof runtimeApi?.reload !== "function") {
+    throw new Error("chrome.runtime.reload is unavailable");
+  }
+  const rawDelay = typeof params.delay_ms === "number" && Number.isFinite(params.delay_ms) ? params.delay_ms : 50;
+  const delayMs = Math.min(2000, Math.max(10, Math.round(rawDelay)));
+  const buildHash = typeof MODCDP_BUILD_HASH === "string" ? MODCDP_BUILD_HASH : "dev";
+
+  setTimeout(() => {
+    runtimeApi.reload();
+  }, delayMs);
+
+  return {
+    reloading: true,
+    delay_ms: delayMs,
+    extension_id: runtimeApi.id ?? "",
+    build_hash: buildHash,
+  };
+}
+
 export async function executeNativeModMethod(method: string, rawParams: ProtocolParams = {}): Promise<ProtocolResult> {
   const params = (rawParams && typeof rawParams === "object" ? rawParams : {}) as Record<string, unknown>;
   switch (method) {
@@ -460,6 +484,8 @@ export async function executeNativeModMethod(method: string, rawParams: Protocol
       return handleReloadTab(params);
     case "Mod.closeTab":
       return handleCloseTab(params);
+    case "Mod.reloadSelf":
+      return handleReloadSelf(params);
     default:
       throw new Error(`Unsupported native Mod method: ${method}`);
   }

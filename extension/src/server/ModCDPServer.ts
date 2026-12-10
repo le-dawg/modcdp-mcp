@@ -305,6 +305,11 @@ class ModCDPServer {
       return types.parseCommandResult(method, params) as ProtocolResult;
     }
     if (isNativeModMethod(method)) {
+      if (method === "Mod.reloadSelf") {
+        await (
+          this.client?.upstream as { detachAllDebuggees?: () => Promise<number> } | undefined
+        )?.detachAllDebuggees?.();
+      }
       const nativeResult = await executeNativeModMethod(method, params);
       const filteredResult = await this.runMiddleware("response", method, nativeResult, {
         cdpSessionId,

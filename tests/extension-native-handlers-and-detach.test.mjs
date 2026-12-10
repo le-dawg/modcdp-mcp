@@ -227,3 +227,142 @@ describe("Task 1.3 — Native Debugger-Free Mod.* Handlers and 30s Idle Debugger
     assert.strictEqual(disconnectedCount, 1);
   });
 });
+
+describe("Task 1.1 — Mod.reloadSelf native handler and pre-reload debugger detach", () => {
+  test("Mod.reloadSelf detaches debuggees first, returns immediately before chrome.runtime.reload(), and never calls chrome.debugger.attach", async () => {
+    const events = [];
+    let debuggerAttachCount = 0;
+    const detachedTargets = [];
+
+    globalThis.chrome = {
+      runtime: {
+        id: "mdedooklbnfejodmnhmkdpkaedafkehf",
+        lastError: null,
+        getManifest: () => ({ version: "0.2.0" }),
+        getURL: (p) => `chrome-extension://mdedooklbnfejodmnhmkdpkaedafkehf/${p}`,
+        reload: () => {
+          events.push("runtime.reload");
+        },
+        onStartup: { addListener: () => {} },
+        onInstalled: { addListener: () => {} },
+        onConnect: { addListener: () => {} },
+        onMessage: { addListener: () => {} },
+      },
+      debugger: {
+        getTargets: async () => [
+          { id: "t-reload-1", tabId: 77, type: "page", title: "Target", url: "https://example.com", attached: false },
+        ],
+        attach: (debuggee, _ver, cb) => {
+          debuggerAttachCount += 1;
+          if (typeof cb === "function") cb();
+        },
+        detach: (debuggee, cb) => {
+          detachedTargets.push(debuggee);
+          events.push("debugger.detach");
+          if (typeof cb === "function") cb();
+        },
+        sendCommand: (_d, _m, _p, cb) => cb({}),
+        onEvent: { addListener: () => {} },
+        onDetach: { addListener: () => {} },
+      },
+      tabs: {
+        onCreated: { addListener: () => {} },
+        onUpdated: { addListener: () => {}, removeListener: () => {} },
+      },
+    };
+
+    const { ModCDPServer } = await importTsModule("extension/src/server/ModCDPServer.ts");
+    const server = new ModCDPServer();
+
+    // Attach a debuggee first so we can verify pre-reload detachAllDebuggees()
+    await server.client.upstream.attachToTarget("t-reload-1");
+    assert.strictEqual(debuggerAttachCount, 1);
+    debuggerAttachCount = 0;
+
+    const origDetachAll = server.client.upstream.detachAllDebuggees.bind(server.client.upstream);
+    server.client.upstream.detachAllDebuggees = async () => {
+      events.push("detachAllDebuggees");
+      return origDetachAll();
+    };
+
+    const res = await server.handleCommand("Mod.reloadSelf", { delay_ms: 40 });
+    events.push("handleCommand.resolved");
+
+    // Must return immediately BEFORE runtime.reload() fires
+    assert.deepStrictEqual(res, {
+      reloading: true,
+      delay_ms: 40,
+      extension_id: "mdedooklbnfejodmnhmkdpkaedafkehf",
+      build_hash: "abc1234",
+    });
+    assert.strictEqual(debuggerAttachCount, 0, "Mod.reloadSelf must never call chrome.debugger.attach");
+    assert.strictEqual(detachedTargets.length, 1, "attached debuggee must be detached before reload");
+    assert.deepStrictEqual(events, ["detachAllDebuggees", "debugger.detach", "handleCommand.resolved"]);
+
+    // Wait for delay_ms timer to fire
+    await new Promise((r) => setTimeout(r, 80));
+    assert.deepStrictEqual(events, ["detachAllDebuggees", "debugger.detach", "handleCommand.resolved", "runtime.reload"]);
+  });
+
+  test("Mod.reloadSelf clamps delay_ms (<10 -> 10, >2000 -> 2000, default -> 50)", async () => {
+    const scheduledDelays = [];
+    const origSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, delay, ...args) => {
+      scheduledDelays.push(delay);
+      return origSetTimeout(() => {}, 0, ...args);
+    };
+
+    try {
+      globalThis.chrome = {
+        runtime: {
+          id: "ext-clamp-test",
+          reload: () => {},
+        },
+      };
+
+      const { executeNativeModMethod } = await importTsModule("extension/src/server/native_mod_handlers.ts");
+
+      const defRes = await executeNativeModMethod("Mod.reloadSelf", {});
+      assert.strictEqual(defRes.delay_ms, 50);
+
+      const lowRes = await executeNativeModMethod("Mod.reloadSelf", { delay_ms: 1 });
+      assert.strictEqual(lowRes.delay_ms, 10);
+
+      const highRes = await executeNativeModMethod("Mod.reloadSelf", { delay_ms: 99999 });
+      assert.strictEqual(highRes.delay_ms, 2000);
+
+      const nanRes = await executeNativeModMethod("Mod.reloadSelf", { delay_ms: Number.NaN });
+      assert.strictEqual(nanRes.delay_ms, 50);
+
+      assert.deepStrictEqual(scheduledDelays, [50, 10, 2000, 50]);
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
+    }
+  });
+
+  test("Mod.reloadSelf throws a clear error without scheduling a timer when chrome.runtime.reload is unavailable", async () => {
+    let setTimeoutCalled = false;
+    const origSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (...args) => {
+      setTimeoutCalled = true;
+      return origSetTimeout(...args);
+    };
+
+    try {
+      globalThis.chrome = {
+        runtime: {
+          id: "ext-no-reload",
+        },
+      };
+
+      const { executeNativeModMethod } = await importTsModule("extension/src/server/native_mod_handlers.ts");
+      await assert.rejects(
+        () => executeNativeModMethod("Mod.reloadSelf", { delay_ms: 25 }),
+        /chrome\.runtime\.reload is unavailable/
+      );
+      assert.strictEqual(setTimeoutCalled, false, "must not schedule a timer when chrome.runtime.reload is missing");
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
+    }
+  });
+});

@@ -2,8 +2,8 @@
 
 ## Task List
 
-- [ ] 1. Implement native `Mod.reloadSelf` extension command and pre-reload debugger detach
-  - [ ] 1.1 Add `Mod.reloadSelf` handler to `extension/src/server/native_mod_handlers.ts` and pre-reload `detachAllDebuggees()` in `ModCDPServer.ts`
+- [x] 1. Implement native `Mod.reloadSelf` extension command and pre-reload debugger detach
+  - [x] 1.1 Add `Mod.reloadSelf` handler to `extension/src/server/native_mod_handlers.ts` and pre-reload `detachAllDebuggees()` in `ModCDPServer.ts`
     - _Boundary: ExtensionSelfReload_
     - _Requirements: 1.1, 1.2, 1.3_
     - Register `"Mod.reloadSelf"` in `NATIVE_MOD_METHODS` in `extension/src/server/native_mod_handlers.ts` and declare `MODCDP_BUILD_HASH`.
