@@ -1,0 +1,23 @@
+{
+  "feature_name": "extension-self-reload",
+  "project_description": "Add a native Mod.reloadSelf (chrome.runtime.reload()) command in the ModCDP MV3 extension, a broker fan-out broadcast (action: \"reload_extensions\") in internal/broker/broker.go, a CLI trigger (modcdp-mcp reload-extensions), and automatic post-build reload in scripts/build-extensions.mjs so npm run build:extensions reloads all connected Chrome, Chrome Dev, and Edge profiles in one command with zero helper extensions and zero CDP INSTALLED_VIA_CDP side effects.",
+  "created_at": "2026-12-10T15:00:14Z",
+  "updated_at": "2026-12-10T15:00:14Z",
+  "language": "en",
+  "phase": "tasks-generated",
+  "approvals": {
+    "requirements": {
+      "generated": true,
+      "approved": true
+    },
+    "design": {
+      "generated": true,
+      "approved": true
+    },
+    "tasks": {
+      "generated": true,
+      "approved": true
+    }
+  },
+  "ready_for_implementation": true
+}
