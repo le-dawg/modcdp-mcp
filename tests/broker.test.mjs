@@ -475,3 +475,152 @@ test("Broker maintains 3 simultaneous v0.2.0 profiles idle with zero eviction or
     assert.equal(c.closes.length, 0);
   }
 });
+
+function runCli(binPath, args, env = process.env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binPath, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      env,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => {
+      stdout += d.toString("utf8");
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d.toString("utf8");
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      resolve({ code, stdout, stderr });
+    });
+  });
+}
+
+test("CLI modcdp-mcp reload-extensions supports --json, human-readable output, missing socket error, and failed > 0 exit code", async (t) => {
+  const binPath = resolveModcdpBin();
+  const { mainPort, devPort, sockPath } = await startIsolatedBroker(t);
+  const openSockets = [];
+  t.after(() => {
+    for (const s of openSockets) {
+      try {
+        s.close();
+      } catch {}
+    }
+  });
+
+  const pChrome = await connectProfileWS(
+    mainPort,
+    {
+      type: "modcdp.reverse.hello",
+      browser_tag: "main",
+      instance_id: "uuid-cli-chrome",
+      browser_brand: "chrome",
+      profile_name: "CLI Chrome",
+      session_nonce: 7001,
+      extension_version: "0.2.0",
+      build_hash: "cli-hash-1",
+    },
+    (ws, msg) => {
+      if (msg.method === "Mod.reloadSelf") {
+        ws.send(JSON.stringify({ id: msg.id, result: { reloading: true, delay_ms: msg.params?.delay_ms ?? 50, build_hash: "cli-hash-1" } }));
+      }
+    }
+  );
+  openSockets.push(pChrome.ws);
+
+  const pEdge = await connectProfileWS(
+    devPort,
+    {
+      type: "modcdp.reverse.hello",
+      browser_tag: "dev",
+      instance_id: "uuid-cli-edge",
+      browser_brand: "edge",
+      profile_name: "CLI Edge",
+      session_nonce: 7002,
+      extension_version: "0.2.0",
+      build_hash: "cli-hash-2",
+    },
+    (ws, msg) => {
+      if (msg.method === "Mod.reloadSelf") {
+        ws.send(JSON.stringify({ id: msg.id, result: { reloading: true, delay_ms: msg.params?.delay_ms ?? 50, build_hash: "cli-hash-2" } }));
+      }
+    }
+  );
+  openSockets.push(pEdge.ws);
+
+  await waitForProfiles(sockPath, 2);
+
+  // 1. --json returns { requested, reloaded, failed, results } and exits 0
+  const jsonRes = await runCli(binPath, [
+    "reload-extensions",
+    `--socket-path=${sockPath}`,
+    "--delay-ms=75",
+    "--timeout-ms=2500",
+    "--json",
+  ]);
+  assert.equal(jsonRes.code, 0, `Expected exit 0 for --json, stderr: ${jsonRes.stderr}`);
+  const parsed = JSON.parse(jsonRes.stdout);
+  assert.equal(parsed.requested, 2);
+  assert.equal(parsed.reloaded, 2);
+  assert.equal(parsed.failed, 0);
+  assert.equal(parsed.results.length, 2);
+  for (const r of parsed.results) {
+    assert.equal(r.status, "reloading");
+  }
+
+  // 2. Human-readable mode prints per-profile status and exits 0
+  const humanRes = await runCli(binPath, [
+    "reload-extensions",
+    `--socket-path=${sockPath}`,
+    "--profile=CLI Chrome",
+  ]);
+  assert.equal(humanRes.code, 0, `Expected exit 0 for human mode, stderr: ${humanRes.stderr}`);
+  assert.match(humanRes.stdout, /chrome:cli-chrome/);
+  assert.match(humanRes.stdout, /reloading/);
+
+  // 3. Non-existent --socket-path exits non-zero without auto-spawning
+  const missingSock = `/tmp/modcdp-missing-${process.pid}-${++sockSeq}.sock`;
+  const missingRes = await runCli(binPath, [
+    "reload-extensions",
+    `--socket-path=${missingSock}`,
+  ]);
+  assert.notEqual(missingRes.code, 0, "Expected non-zero exit for missing socket");
+  assert.equal(existsSync(missingSock), false, "Must not auto-spawn broker on reload-extensions");
+
+  // 4. When a connected profile returns -32601 (failed > 0), exits non-zero
+  const pLegacy = await connectProfileWS(
+    mainPort,
+    {
+      type: "modcdp.reverse.hello",
+      browser_tag: "main",
+      instance_id: "uuid-cli-legacy",
+      browser_brand: "chrome",
+      profile_name: "Legacy Worker",
+      session_nonce: 7003,
+      extension_version: "0.1.0",
+      build_hash: "legacy-hash",
+    },
+    (ws, msg) => {
+      if (msg.method === "Mod.reloadSelf") {
+        ws.send(JSON.stringify({ id: msg.id, error: { code: -32601, message: "Unsupported method: Mod.reloadSelf" } }));
+      }
+    }
+  );
+  openSockets.push(pLegacy.ws);
+
+  await waitForProfiles(sockPath, 3);
+
+  const failRes = await runCli(binPath, [
+    "reload-extensions",
+    `--socket-path=${sockPath}`,
+    "--json",
+  ]);
+  assert.notEqual(failRes.code, 0, "Expected non-zero exit when failed > 0");
+  const failParsed = JSON.parse(failRes.stdout);
+  assert.equal(failParsed.requested, 3);
+  assert.equal(failParsed.reloaded, 2);
+  assert.equal(failParsed.failed, 1);
+  const legacyResult = failParsed.results.find((r) => r.instance_id === "uuid-cli-legacy");
+  assert.equal(legacyResult?.status, "unsupported");
+});

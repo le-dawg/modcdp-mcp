@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -43,6 +44,9 @@ func main() {
 			// Sub-command: run broker only (used for auto-spawn and LaunchAgent)
 			runBrokerOnly(os.Args[2:])
 			return
+		case "reload-extensions":
+			runReloadExtensions(os.Args[2:])
+			return
 		}
 	}
 
@@ -82,5 +86,95 @@ func runMCPServer(args []string) {
 	if err := mcp.RunMcpServer(os.Stdin, os.Stdout, cfg.SocketPath); err != nil {
 		fmt.Fprintf(os.Stderr, "modcdp-mcp: serve error: %v\n", err)
 		os.Exit(1)
+	}
+}
+
+func runReloadExtensions(args []string) {
+	fs := flag.NewFlagSet("modcdp-mcp reload-extensions", flag.ContinueOnError)
+	socketPath := fs.String("socket-path", broker.BrokerSockPath, "Unix domain socket path for broker IPC")
+	profile := fs.String("profile", "any", "Target browser or profile query (default: all connected profiles)")
+	delayMs := fs.Int("delay-ms", 50, "Delay in ms before chrome.runtime.reload() runs after replying")
+	timeoutMs := fs.Int("timeout-ms", 3000, "Per-profile reload acknowledgment timeout in ms")
+	jsonOut := fs.Bool("json", false, "Print JSON response")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		os.Exit(2)
+	}
+
+	req := map[string]interface{}{
+		"action":    "reload_extensions",
+		"browser":   *profile,
+		"timeoutMs": *timeoutMs,
+		"params": map[string]interface{}{
+			"delay_ms": *delayMs,
+		},
+	}
+
+	resp, err := mcp.SendToBroker(*socketPath, req, 0)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "modcdp-mcp reload-extensions: %v\n", err)
+		os.Exit(1)
+	}
+
+	if errObj, hasErr := resp["error"]; hasErr && errObj != nil {
+		if *jsonOut {
+			out, _ := json.MarshalIndent(resp, "", "  ")
+			fmt.Println(string(out))
+		} else {
+			fmt.Fprintf(os.Stderr, "modcdp-mcp reload-extensions: %v\n", errObj)
+		}
+		os.Exit(1)
+	}
+
+	failed := intFromMap(resp, "failed")
+	if *jsonOut {
+		out, err := json.MarshalIndent(resp, "", "  ")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "modcdp-mcp reload-extensions: marshal error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println(string(out))
+	} else {
+		requested := intFromMap(resp, "requested")
+		reloaded := intFromMap(resp, "reloaded")
+		fmt.Printf("Reloaded %d/%d extension profile(s) (failed: %d)\n", reloaded, requested, failed)
+		if results, ok := resp["results"].([]interface{}); ok {
+			for _, item := range results {
+				r, ok := item.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				slotID, _ := r["slot_id"].(string)
+				brand, _ := r["browser_brand"].(string)
+				profileName, _ := r["profile_name"].(string)
+				status, _ := r["status"].(string)
+				errMsg, _ := r["error"].(string)
+				if profileName == "" {
+					profileName = "-"
+				}
+				if errMsg != "" {
+					fmt.Printf("  - %s (%s / %s): %s (%s)\n", slotID, brand, profileName, status, errMsg)
+				} else {
+					fmt.Printf("  - %s (%s / %s): %s\n", slotID, brand, profileName, status)
+				}
+			}
+		}
+	}
+
+	if failed > 0 {
+		os.Exit(1)
+	}
+}
+
+func intFromMap(m map[string]interface{}, key string) int {
+	switch v := m[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	default:
+		return 0
 	}
 }

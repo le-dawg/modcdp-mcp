@@ -12,7 +12,7 @@
     - Add unit tests in `tests/extension-native-handlers-and-detach.test.mjs` covering response-before-reload timing, `delay_ms` clamping, missing `chrome.runtime.reload` error, zero `chrome.debugger.attach` calls, and pre-reload `detachAllDebuggees()`.
     - Observable done state: `node --test tests/extension-native-handlers-and-detach.test.mjs` and `(cd extension && npx tsc --noEmit)` exit 0.
 
-- [ ] 2. Implement broker `reload_extensions` fan-out and `modcdp-mcp reload-extensions` CLI
+- [x] 2. Implement broker `reload_extensions` fan-out and `modcdp-mcp reload-extensions` CLI
   - [x] 2.1 Add `action: "reload_extensions"` parallel fan-out in `internal/broker/broker.go`
     - _Boundary: BrokerReloadBroadcast_
     - _Depends: 1.1_
@@ -22,7 +22,7 @@
     - Add Go unit/integration tests in `internal/broker/broker_test.go` covering zero-slot response, multi-profile parallel fan-out, filtered profile reload, legacy `-32601` isolation, and post-reload reconnect superseding with updated `build_hash`.
     - Observable done state: `go test -race -count=1 ./internal/broker/... -v` exits 0.
 
-  - [ ] 2.2 Add `modcdp-mcp reload-extensions` CLI subcommand in `cmd/modcdp-mcp/main.go`
+  - [x] 2.2 Add `modcdp-mcp reload-extensions` CLI subcommand in `cmd/modcdp-mcp/main.go`
     - _Boundary: CLIReloadCommand_
     - _Depends: 2.1_
     - _Requirements: 3.3, 3.4_
