@@ -8,6 +8,7 @@
   "scripts": {
     "test": "node --test --test-concurrency=1 tests/*.test.mjs",
     "build:extensions": "node scripts/build-extensions.mjs",
+    "reload:extensions": "node scripts/build-extensions.mjs --reload-only",
     "register": "node scripts/register-harnesses.mjs",
     "onboard": "node scripts/onboard.mjs",
     "uninstall": "node scripts/uninstall.mjs"

@@ -31,8 +31,8 @@
     - Add CLI E2E coverage in `tests/broker.test.mjs` verifying `modcdp-mcp reload-extensions --socket-path=... --json` against an isolated multi-profile broker.
     - Observable done state: `go test -race -count=1 ./...`, `go vet ./...`, and `node --test tests/broker.test.mjs` exit 0.
 
-- [ ] 3. Integrate automatic post-build reload into `scripts/build-extensions.mjs` and verify end-to-end
-  - [ ] 3.1 Wire `scripts/build-extensions.mjs` (`--no-reload`, `--reload-only`, `MODCDP_NO_RELOAD=1`) and `package.json`
+- [x] 3. Integrate automatic post-build reload into `scripts/build-extensions.mjs` and verify end-to-end
+  - [x] 3.1 Wire `scripts/build-extensions.mjs` (`--no-reload`, `--reload-only`, `MODCDP_NO_RELOAD=1`) and `package.json`
     - _Boundary: BuildScriptReloadHook_
     - _Depends: 1.1, 2.1, 2.2_
     - _Requirements: 3.1, 3.2, 3.4_
