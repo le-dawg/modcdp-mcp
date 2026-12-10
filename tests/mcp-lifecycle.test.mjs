@@ -285,3 +285,19 @@ test("MCP server lifecycle: initialize, 12-tool schema, list_profiles, diacritic
   assert.equal(ambigRes.result.isError, true);
   assert.match(ambigRes.result.content[0].text, /AMBIGUOUS_PROFILE/);
 });
+
+test("modcdp-mcp --help exits 0 cleanly without hanging on stdin", async () => {
+  const binPath = resolveModcdpBin();
+  const helpChild = spawn(binPath, ["--help"], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let out = "";
+  helpChild.stdout.on("data", (d) => (out += d.toString()));
+  helpChild.stderr.on("data", (d) => (out += d.toString()));
+  const code = await Promise.race([
+    new Promise((resolve) => helpChild.on("exit", (c) => resolve(c))),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("--help hung instead of exiting")), 2000)),
+  ]);
+  assert.equal(code, 0);
+  assert.match(out, /socket-path/);
+});

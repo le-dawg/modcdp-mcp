@@ -161,6 +161,12 @@ class ModCDPServer {
           };
         }
       });
+      this.downstream.onDisconnect(() => {
+        const upstream = this.client?.upstream as { detachAllDebuggees?: () => Promise<number> } | undefined;
+        if (typeof upstream?.detachAllDebuggees === "function") {
+          void upstream.detachAllDebuggees();
+        }
+      });
       (globalThis as ModCDPGlobalScope).ModCDP = this;
       this.registerChromeLifecycleEvents();
       await this.client.connect();
@@ -171,6 +177,16 @@ class ModCDPServer {
     }
     void this.ensureOffscreenKeepAlive();
     this.downstream.startPollingForClients();
+    return this;
+  }
+
+  /** Stop downstream transports and release any attached chrome.debugger targets. */
+  async stop(reason = "stopped") {
+    this.downstream.stop(reason);
+    const upstream = this.client?.upstream as { detachAllDebuggees?: () => Promise<number> } | undefined;
+    if (typeof upstream?.detachAllDebuggees === "function") {
+      await upstream.detachAllDebuggees();
+    }
     return this;
   }
 

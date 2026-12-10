@@ -612,3 +612,90 @@ func TestBrokerFindTabsByTitleObjectWrapperFanOutAndSingleSlot(t *testing.T) {
 		}
 	}
 }
+
+func TestBrokerListProfilesLastActivityExtVersionAndOpenTabStamping(t *testing.T) {
+	sock := freeSock(t)
+	_ = startBroker(t, 29892, 29893, sock)
+	wsURL := "ws://127.0.0.1:29892"
+
+	c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer c.Close()
+
+	hello := map[string]interface{}{
+		"type":          "modcdp.reverse.hello",
+		"browser":       "main",
+		"instance_id":   "uuid-extver-1",
+		"browser_brand": "chrome",
+		"profile_name":  "Version Check Profile",
+		"email":         "ver@test.local",
+		"session_nonce": time.Now().UnixNano(),
+		"ext_version":   "0.2.0-remediated",
+		"build_hash":    "deadbeef",
+	}
+	if err := c.WriteJSON(hello); err != nil {
+		t.Fatalf("hello failed: %v", err)
+	}
+
+	go func() {
+		for {
+			_, raw, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			var msg map[string]interface{}
+			if err := json.Unmarshal(raw, &msg); err != nil {
+				continue
+			}
+			if msg["method"] == "Mod.openTab" {
+				_ = c.WriteJSON(map[string]interface{}{
+					"id": msg["id"],
+					"result": map[string]interface{}{
+						"id":        777,
+						"tab_id":    777,
+						"windowId":  9,
+						"window_id": 9,
+						"title":     "New Tab",
+						"url":       "https://example.org",
+						"active":    true,
+					},
+				})
+			}
+		}
+	}()
+
+	time.Sleep(60 * time.Millisecond)
+
+	// 1. list_profiles must populate ext_version (from "ext_version" hello key) and RFC3339 last_activity
+	listResp := ipcCall(t, sock, map[string]interface{}{"action": "list_profiles"})
+	profiles, ok := listResp["profiles"].([]interface{})
+	if !ok || len(profiles) != 1 {
+		t.Fatalf("expected 1 profile in list_profiles, got: %v", listResp)
+	}
+	prof := profiles[0].(map[string]interface{})
+	if prof["ext_version"] != "0.2.0-remediated" {
+		t.Fatalf("expected ext_version='0.2.0-remediated' in list_profiles, got: %#v", prof)
+	}
+	lastActivityStr, _ := prof["last_activity"].(string)
+	if _, err := time.Parse(time.RFC3339, lastActivityStr); err != nil {
+		t.Fatalf("expected RFC3339 last_activity in list_profiles, got %q (err=%v)", lastActivityStr, err)
+	}
+
+	// 2. Mod.openTab response must be stamped with owning profile metadata + tab_id/window_id
+	openResp := ipcCall(t, sock, map[string]interface{}{
+		"action":  "send",
+		"browser": "Version Check",
+		"method":  "Mod.openTab",
+		"params":  map[string]interface{}{"url": "https://example.org"},
+	})
+	openResult, ok := openResp["result"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected open_tab result map, got: %#v", openResp)
+	}
+	stampedProfile, hasProf := openResult["profile"].(map[string]interface{})
+	if !hasProf || stampedProfile["slot_id"] != "chrome:version-check-profile" {
+		t.Fatalf("expected Mod.openTab result stamped with profile metadata, got: %#v", openResult)
+	}
+}

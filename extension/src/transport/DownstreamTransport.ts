@@ -58,10 +58,29 @@ abstract class DownstreamTransport {
   /** Return protocol-agnostic status for UI/debug surfaces. */
   abstract status(): DownstreamTransportStatus;
 
+  // Disconnect listeners notified when a downstream transport loses its active client or stops.
+  private readonly disconnect_handlers = new Set<() => void>();
+
   /** Register a request handler for CDP command messages from downstream clients. */
   onRequest(handler: DownstreamRequestHandler): { remove: () => boolean } {
     this.request_handlers.add(handler);
     return { remove: () => this.request_handlers.delete(handler) };
+  }
+
+  /** Register a disconnect listener fired when a downstream client disconnects or transport stops. */
+  onDisconnect(listener: () => void): { remove: () => boolean } {
+    this.disconnect_handlers.add(listener);
+    return { remove: () => this.disconnect_handlers.delete(listener) };
+  }
+
+  protected emitDisconnect(): void {
+    for (const listener of this.disconnect_handlers) {
+      try {
+        listener();
+      } catch {
+        // Ignore listener errors during disconnect cleanup
+      }
+    }
   }
 
   /**

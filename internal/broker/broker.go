@@ -163,6 +163,7 @@ type ProfileDescriptor struct {
 	ExtVersion     string `json:"ext_version,omitempty"`
 	BuildHash      string `json:"build_hash,omitempty"`
 	State          string `json:"state"`
+	LastActivity   string `json:"last_activity,omitempty"`
 }
 
 // Broker manages concurrent multi-profile WebSocket connections and routes IPC requests.
@@ -366,29 +367,35 @@ func (b *Broker) handleWSUpgrade(w http.ResponseWriter, r *http.Request, browser
 	conn.SetReadDeadline(time.Time{})
 
 	var hello struct {
-		Type           string `json:"type"`
-		BrowserTag     string `json:"browser_tag"`
-		Browser        string `json:"browser"`
-		Role           string `json:"role"`
-		Version        int    `json:"version"`
-		ExtVersion     string `json:"extension_version"`
-		SessionNonce   int64  `json:"session_nonce"`
-		BuildHash      string `json:"build_hash"`
-		ExtensionID    string `json:"extension_id"`
-		InstanceID     string `json:"instance_id"`
-		BrowserBrand   string `json:"browser_brand"`
-		BrowserVersion string `json:"browser_version"`
-		Email          string `json:"email"`
-		GaiaID         string `json:"gaia_id"`
-		ProfileAlias   string `json:"profile_alias"`
-		ProfileName    string `json:"profile_name"`
-		ProfileDir     string `json:"profile_dir"`
+		Type             string `json:"type"`
+		BrowserTag       string `json:"browser_tag"`
+		Browser          string `json:"browser"`
+		Role             string `json:"role"`
+		Version          int    `json:"version"`
+		ExtVersion       string `json:"ext_version"`
+		LegacyExtVersion string `json:"extension_version"`
+		SessionNonce     int64  `json:"session_nonce"`
+		BuildHash        string `json:"build_hash"`
+		ExtensionID      string `json:"extension_id"`
+		InstanceID       string `json:"instance_id"`
+		BrowserBrand     string `json:"browser_brand"`
+		BrowserVersion   string `json:"browser_version"`
+		Email            string `json:"email"`
+		GaiaID           string `json:"gaia_id"`
+		ProfileAlias     string `json:"profile_alias"`
+		ProfileName      string `json:"profile_name"`
+		ProfileDir       string `json:"profile_dir"`
 	}
 	if err := json.Unmarshal(msg, &hello); err != nil || (hello.Type != "hello" && hello.Type != "modcdp.reverse.hello") {
 		conn.WriteMessage(websocket.CloseMessage,
 			websocket.FormatCloseMessage(1002, "invalid_handshake"))
 		conn.Close()
 		return
+	}
+
+	extVersion := strings.TrimSpace(hello.ExtVersion)
+	if extVersion == "" {
+		extVersion = strings.TrimSpace(hello.LegacyExtVersion)
 	}
 
 	var rawInfo map[string]interface{}
@@ -418,7 +425,7 @@ func (b *Broker) handleWSUpgrade(w http.ResponseWriter, r *http.Request, browser
 		Email:          hello.Email,
 		GaiaID:         hello.GaiaID,
 		ProfileAlias:   hello.ProfileAlias,
-		ExtVersion:     hello.ExtVersion,
+		ExtVersion:     extVersion,
 		BuildHash:      hello.BuildHash,
 	}
 	meta = b.correlator.Correlate(meta)
@@ -485,7 +492,7 @@ func (b *Broker) handleWSUpgrade(w http.ResponseWriter, r *http.Request, browser
 	})
 
 	fmt.Printf("[Broker] %s connected — slot=%s instance=%s profile=%q nonce=%d version=%s\n",
-		browserType, meta.SlotID, meta.InstanceID, meta.ProfileName, hello.SessionNonce, hello.ExtVersion)
+		browserType, meta.SlotID, meta.InstanceID, meta.ProfileName, hello.SessionNonce, extVersion)
 
 	b.readExtensionLoop(conn, instanceID, browserType, slot)
 }
@@ -746,9 +753,14 @@ func (b *Broker) listProfileDescriptors() []ProfileDescriptor {
 		s.mu.Lock()
 		st := s.state
 		m := s.meta
+		lastAct := s.lastActivity
 		s.mu.Unlock()
 		if st != StateReady {
 			continue
+		}
+		lastActStr := ""
+		if !lastAct.IsZero() {
+			lastActStr = lastAct.UTC().Format(time.RFC3339)
 		}
 		out = append(out, ProfileDescriptor{
 			SlotID:         m.SlotID,
@@ -765,6 +777,7 @@ func (b *Broker) listProfileDescriptors() []ProfileDescriptor {
 			ExtVersion:     m.ExtVersion,
 			BuildHash:      m.BuildHash,
 			State:          st.String(),
+			LastActivity:   lastActStr,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -942,6 +955,21 @@ func (b *Broker) sendToSingleSlot(slot *BrowserSlot, req IpcRequest) []byte {
 	var parsed map[string]interface{}
 	if err := json.Unmarshal(rawResp, &parsed); err == nil {
 		parsed["resolved_slot_id"] = meta.SlotID
+		if req.Method == "Mod.openTab" && parsed["error"] == nil {
+			if resMap, ok := parsed["result"].(map[string]interface{}); ok && resMap != nil {
+				if _, hasTabID := resMap["tab_id"]; !hasTabID {
+					if idVal, hasID := resMap["id"]; hasID {
+						resMap["tab_id"] = idVal
+					}
+				}
+				if _, hasWindowID := resMap["window_id"]; !hasWindowID {
+					if winVal, hasWin := resMap["windowId"]; hasWin {
+						resMap["window_id"] = winVal
+					}
+				}
+				resMap["profile"] = profileStampMap(meta)
+			}
+		}
 		if enriched, err := json.Marshal(parsed); err == nil {
 			return enriched
 		}

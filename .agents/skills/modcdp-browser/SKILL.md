@@ -53,7 +53,7 @@ Every tool except `list_profiles` accepts:
 
 #### `list_profiles`
 List all connected ready Chromium profile slots (Chrome, Chrome Dev, Edge). Takes no parameters (`{}`).
-- **Returns**: `{ profiles: [...] }` where each slot includes `slot_id`, `instance_id`, `port_tag`, `browser_brand`, `browser_version`, `profile_dir`, `profile_name`, `gaia_name`, `email`, `gaia_id`, `profile_alias`, `ext_version`, `build_hash`, `state`.
+- **Returns**: `{ profiles: [...] }` where each slot includes `slot_id`, `instance_id`, `port_tag`, `browser_brand`, `browser_version`, `profile_dir`, `profile_name`, `gaia_name`, `email`, `gaia_id`, `profile_alias`, `ext_version`, `build_hash`, `state`, `last_activity`.
 
 #### `get_active_tab`
 Get the currently focused tab(s) via native `chrome.tabs` without attaching `chrome.debugger`. Fans out across matching profiles and stamps each tab with `profile`.
@@ -87,7 +87,7 @@ Open a new browser tab via native `chrome.tabs.create` in the target profile wit
 - `window_id`: number (optional — target Chrome window ID)
 - `profile`: string (default: `"any"`)
 - `browser`: string (optional alias for `profile`)
-- **Returns**: `{ id, title, url, windowId, active }`.
+- **Returns**: `{ tab_id, id, window_id, windowId, url, title, active, profile }`.
 
 #### `navigate_tab`
 Navigate an existing tab to a URL via native `chrome.tabs.update` without attaching `chrome.debugger`.
@@ -131,7 +131,7 @@ Inspect or interact with DOM elements using parameterized, **zero-`eval`**, CSP-
 - `timeout_ms`: number (default: `5000` — wait timeout in milliseconds when `action` is `"wait"`)
 - `profile`: string (default: `"any"`)
 - `browser`: string (optional alias for `profile`)
-- **Returns**: Structured element summaries (`tag`, `id`, `className`, `text`, `href`, `value`, `rect: { x, y, width, height }`) or action-specific output (`text`, `html`, `value`, `clicked`, `found`).
+- **Returns**: Structured element summaries (`tag`, `id`, `className`, `text`, `attributes`, `visibility: { visible, display, visibility, opacity, hasBoundingBox }`, `href`, `value`, `rect: { x, y, width, height }`) or action-specific output (`text`, `html`, `value`, `clicked`, `found`).
 
 #### `eval_in_tab`
 Evaluate JavaScript in a tab via `chrome.scripting.executeScript` without attaching `chrome.debugger`.

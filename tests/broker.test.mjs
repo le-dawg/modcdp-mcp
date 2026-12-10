@@ -442,3 +442,36 @@ test("Broker correlates instance_id via Local State and Local Extension Settings
   assert.equal(profiles[0].email, "0xdawgol@test.local");
   assert.equal(profiles[0].slot_id, "chrome:0x-dawgctor2-0");
 });
+
+test("Broker maintains 3 simultaneous v0.2.0 profiles idle with zero eviction or log churn", async (t) => {
+  const { mainPort, sockPath, getLogs } = await startIsolatedBroker(t);
+  const conns = [];
+  for (const [idx, name] of ["Idle AIR", "Idle Work", "Idle Dev"].entries()) {
+    const c = await connectProfileWS(mainPort, {
+      type: "modcdp.reverse.hello",
+      browser_tag: "main",
+      browser_brand: idx === 2 ? "edge" : "chrome",
+      instance_id: `uuid-idle-${idx}`,
+      profile_name: name,
+      ext_version: "0.2.0",
+      build_hash: "idle-hash",
+      session_nonce: 6000 + idx,
+    });
+    conns.push(c);
+    t.after(() => c.ws.close());
+  }
+
+  const profiles = await waitForProfiles(sockPath, 3);
+  for (const p of profiles) {
+    assert.equal(p.ext_version, "0.2.0");
+    assert.ok(!Number.isNaN(Date.parse(p.last_activity)), "last_activity must be valid timestamp");
+  }
+
+  const logSnapshot = getLogs();
+  await new Promise((r) => setTimeout(r, 2000));
+  const newLogs = getLogs().slice(logSnapshot.length);
+  assert.equal(newLogs.trim(), "", `Expected zero idle log churn over 2s, got: ${newLogs}`);
+  for (const c of conns) {
+    assert.equal(c.closes.length, 0);
+  }
+});

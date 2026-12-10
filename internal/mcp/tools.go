@@ -59,7 +59,7 @@ func toolInputSchema(required []string, props map[string]interface{}) map[string
 var Tools = []ToolDefinition{
 	{
 		Name:        "list_profiles",
-		Description: "List all connected browser profile slots (Chrome, Chrome Dev, Edge) with slot_id, instance_id, browser_brand, port_tag, profile_dir, profile_name, gaia_name, email, profile_alias, and state.",
+		Description: "List all connected browser profile slots (Chrome, Chrome Dev, Edge) with slot_id, instance_id, browser_brand, port_tag, profile_dir, profile_name, gaia_name, email, profile_alias, ext_version, build_hash, state, and last_activity.",
 		InputSchema: map[string]interface{}{
 			"type":       "object",
 			"properties": map[string]interface{}{},

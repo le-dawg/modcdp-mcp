@@ -87,6 +87,12 @@ class DownstreamTransportSet {
     return { remove: () => subscriptions.every((subscription) => subscription.remove()) };
   }
 
+  /** Register a disconnect listener across every downstream transport. */
+  onDisconnect(listener: () => void) {
+    const subscriptions = [...this.transports.values()].map((transport) => transport.onDisconnect(listener));
+    return { remove: () => subscriptions.every((subscription) => subscription.remove()) };
+  }
+
   /** Start every downstream transport's built-in client polling/listening path. */
   startPollingForClients() {
     const results: Partial<Record<DownstreamTransportName, ProtocolPayload>> = {};

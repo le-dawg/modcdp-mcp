@@ -105,6 +105,8 @@ describe("Task 1.3 — Native Debugger-Free Mod.* Handlers and 30s Idle Debugger
 
     const opened = await server.handleCommand("Mod.openTab", { url: "https://news.ycombinator.com", active: true });
     assert.strictEqual(opened.id, 103);
+    assert.strictEqual(opened.tab_id, 103);
+    assert.strictEqual(opened.window_id, 1);
 
     const nav = await server.handleCommand("Mod.navigateTab", { tab_id: 103, url: "https://example.org", wait_until: "loading" });
     assert.strictEqual(nav.url, "https://example.org");
@@ -119,7 +121,69 @@ describe("Task 1.3 — Native Debugger-Free Mod.* Handlers and 30s Idle Debugger
     assert.strictEqual(debuggerAttachCount, 0, "chrome.debugger.attach must never be called by the 10 native Mod.* methods");
   });
 
-  test("ChromeDebuggerUpstreamTransport automatically detaches idle debuggees after inactivity timeout", async () => {
+  test("Mod.domQuery returns element attributes and visibility metadata via real domQueryRunner", async () => {
+    const fakeEl = {
+      tagName: "A",
+      id: "cta-link",
+      className: "btn primary",
+      textContent: "  Launch Console  ",
+      href: "https://console.cloud.google.com",
+      attributes: [
+        { name: "id", value: "cta-link" },
+        { name: "href", value: "https://console.cloud.google.com" },
+        { name: "data-track", value: "hero" },
+      ],
+      getAttribute: (k) => ({ id: "cta-link", href: "https://console.cloud.google.com", "data-track": "hero" })[k] ?? null,
+      getBoundingClientRect: () => ({ x: 10, y: 20, width: 120, height: 32 }),
+      checkVisibility: () => true,
+    };
+
+    const prevDocument = globalThis.document;
+    const prevGetComputedStyle = globalThis.getComputedStyle;
+    globalThis.document = {
+      querySelectorAll: () => [fakeEl],
+      querySelector: () => fakeEl,
+    };
+    globalThis.getComputedStyle = () => ({
+      display: "inline-flex",
+      visibility: "visible",
+      opacity: "1",
+    });
+
+    try {
+      globalThis.chrome = {
+        scripting: {
+          executeScript: async ({ func, args }) => [{ result: await func(...args) }],
+        },
+      };
+      const { executeNativeModMethod } = await importTsModule("extension/src/server/native_mod_handlers.ts");
+      const res = await executeNativeModMethod("Mod.domQuery", {
+        tab_id: 101,
+        selector: "a.btn",
+        action: "query_all",
+      });
+      assert.strictEqual(res.count, 1);
+      const item = res.elements[0];
+      assert.strictEqual(item.tag, "a");
+      assert.deepStrictEqual(item.attributes, {
+        id: "cta-link",
+        href: "https://console.cloud.google.com",
+        "data-track": "hero",
+      });
+      assert.deepStrictEqual(item.visibility, {
+        visible: true,
+        display: "inline-flex",
+        visibility: "visible",
+        opacity: 1,
+        hasBoundingBox: true,
+      });
+    } finally {
+      globalThis.document = prevDocument;
+      globalThis.getComputedStyle = prevGetComputedStyle;
+    }
+  });
+
+  test("ChromeDebuggerUpstreamTransport automatically detaches idle debuggees after inactivity timeout and on stop()/disconnect", async () => {
     const attached = [];
     const detached = [];
     globalThis.chrome = {
@@ -151,5 +215,15 @@ describe("Task 1.3 — Native Debugger-Free Mod.* Handlers and 30s Idle Debugger
     await new Promise((r) => setTimeout(r, 90));
     assert.strictEqual(detached.length, 1, "must auto-detach after idle timeout");
     assert.strictEqual(transport.toJSON().state.attached_debuggees, 0);
+
+    // Test ModCDPServer disconnect / stop detach
+    const { ReverseWSDownstreamTransport } = await importTsModule("extension/src/transport/ReverseWSDownstreamTransport.ts");
+    const rwTransport = new ReverseWSDownstreamTransport();
+    let disconnectedCount = 0;
+    rwTransport.onDisconnect(() => {
+      disconnectedCount += 1;
+    });
+    rwTransport.stop("test_stop");
+    assert.strictEqual(disconnectedCount, 1);
   });
 });

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -19,7 +20,12 @@ func parseBrokerConfig(args []string) broker.Config {
 	mainPort := fs.Int("main-port", broker.DefaultMainPort, "WebSocket port for main browser profile connections")
 	devPort := fs.Int("dev-port", broker.DefaultDevPort, "WebSocket port for dev browser profile connections")
 	socketPath := fs.String("socket-path", broker.BrokerSockPath, "Unix domain socket path for broker IPC")
-	_ = fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		os.Exit(2)
+	}
 	return broker.Config{
 		MainPort:   *mainPort,
 		DevPort:    *devPort,

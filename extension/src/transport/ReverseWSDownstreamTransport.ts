@@ -96,6 +96,7 @@ class ReverseWSDownstreamTransport extends DownstreamTransport {
     if (socket?.readyState === WebSocket.OPEN || socket?.readyState === WebSocket.CONNECTING) {
       socket.close(1000, reason);
     }
+    this.emitDisconnect();
     return { downstream_reversews_url, stopped: true, reason };
   }
 
@@ -208,7 +209,10 @@ class ReverseWSDownstreamTransport extends DownstreamTransport {
         clearTimeout(this.healthy_reset_timer);
         this.healthy_reset_timer = null;
       }
-      if (this.socket === ws) this.socket = null;
+      if (this.socket === ws) {
+        this.socket = null;
+        this.emitDisconnect();
+      }
       this.scheduleReconnect();
     });
     ws.addEventListener("close", () => {
@@ -216,7 +220,10 @@ class ReverseWSDownstreamTransport extends DownstreamTransport {
         clearTimeout(this.healthy_reset_timer);
         this.healthy_reset_timer = null;
       }
-      if (this.socket === ws) this.socket = null;
+      if (this.socket === ws) {
+        this.socket = null;
+        this.emitDisconnect();
+      }
       this.scheduleReconnect();
     });
     return { downstream_reversews_url: endpoint, connected: false };

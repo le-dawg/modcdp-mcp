@@ -270,7 +270,7 @@ test("End-to-End Multi-Profile MCP Verification across all 12 tools, native Mod.
         profile_name: "Dabbidō (everything AIR)",
         email: "air@test.local",
         session_nonce: 1001,
-        extension_version: "0.2.0",
+        ext_version: "0.2.0",
         build_hash: "e2e-air",
       },
       { id: 101, title: "GitHub AIR", url: "https://github.com/air", windowId: 1, active: true },
@@ -348,6 +348,11 @@ test("End-to-End Multi-Profile MCP Verification across all 12 tools, native Mod.
   }
   assert.equal(profiles.length, 3);
   assert.deepEqual(closeCounts, { air: 0, edge: 0, dev: 0 }, "Zero cross-instance eviction when sharing mainPort");
+  for (const p of profiles) {
+    assert.ok(p.last_activity, `profile ${p.slot_id} must expose last_activity`);
+  }
+  const airMeta = profiles.find((p) => p.slot_id === "chrome:dabbido-everything-air");
+  assert.equal(airMeta?.ext_version, "0.2.0");
 
   // 4. get_active_tab fan-out (profile: "any") returns 3 stamped tabs
   const fanActiveRes = await sendRpc({
@@ -420,8 +425,10 @@ test("End-to-End Multi-Profile MCP Verification across all 12 tools, native Mod.
     params: { name: "open_tab", arguments: { url: "https://example.org", active: true, profile: "edge" } },
   });
   const openedTab = JSON.parse(openRes.result.content[0].text);
-  assert.equal(openedTab.id, 205);
+  assert.equal(openedTab.tab_id, 205);
+  assert.equal(openedTab.window_id, 2);
   assert.equal(openedTab.url, "https://example.org");
+  assert.equal(openedTab.profile?.slot_id, "edge:work-edge");
 
   const navRes = await sendRpc({
     jsonrpc: "2.0",

@@ -185,11 +185,39 @@ function domQueryRunner(opts: DomQueryArgs) {
 
   const summarizeElement = (el: Element) => {
     const rect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+    const attributes: Record<string, string> = {};
+    if (el.attributes && typeof el.attributes.length === "number") {
+      for (let i = 0; i < el.attributes.length; i++) {
+        const attr = el.attributes[i];
+        if (attr?.name) {
+          attributes[attr.name] = String(attr.value ?? "").slice(0, 200);
+        }
+      }
+    }
+    const style = typeof globalThis.getComputedStyle === "function" ? globalThis.getComputedStyle(el) : null;
+    const display = style?.display ?? "";
+    const cssVisibility = style?.visibility ?? "";
+    const opacity = style?.opacity != null && style.opacity !== "" ? Number(style.opacity) : 1;
+    const hasBoundingBox = rect ? rect.width > 0 && rect.height > 0 : false;
+    const checkVisibilityFn = (el as Element & { checkVisibility?: () => boolean }).checkVisibility;
+    const visible =
+      typeof checkVisibilityFn === "function"
+        ? Boolean(checkVisibilityFn.call(el)) && display !== "none" && cssVisibility !== "hidden" && opacity > 0
+        : display !== "none" && cssVisibility !== "hidden" && opacity > 0 && (rect ? hasBoundingBox : true);
+
     return {
       tag: el.tagName?.toLowerCase?.() ?? "",
       id: el.id || "",
       className: typeof el.className === "string" ? el.className : "",
       text: (el.textContent ?? "").trim().slice(0, 500),
+      attributes,
+      visibility: {
+        visible,
+        display,
+        visibility: cssVisibility,
+        opacity: Number.isFinite(opacity) ? opacity : 1,
+        hasBoundingBox,
+      },
       href: (el as HTMLAnchorElement).href || el.getAttribute?.("href") || undefined,
       value: (el as HTMLInputElement).value ?? undefined,
       rect: rect ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } : undefined,
@@ -314,7 +342,11 @@ async function handleOpenTab(params: Record<string, unknown>): Promise<ProtocolR
     active,
     ...(windowId != null ? { windowId } : {}),
   });
-  return formatTabInfo(created);
+  return {
+    ...formatTabInfo(created),
+    tab_id: created.id ?? 0,
+    window_id: created.windowId ?? 0,
+  };
 }
 
 async function handleNavigateTab(params: Record<string, unknown>): Promise<ProtocolResult> {
