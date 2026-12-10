@@ -13,7 +13,7 @@
     - Observable done state: `node --test tests/extension-native-handlers-and-detach.test.mjs` and `(cd extension && npx tsc --noEmit)` exit 0.
 
 - [ ] 2. Implement broker `reload_extensions` fan-out and `modcdp-mcp reload-extensions` CLI
-  - [ ] 2.1 Add `action: "reload_extensions"` parallel fan-out in `internal/broker/broker.go`
+  - [x] 2.1 Add `action: "reload_extensions"` parallel fan-out in `internal/broker/broker.go`
     - _Boundary: BrokerReloadBroadcast_
     - _Depends: 1.1_
     - _Requirements: 2.1, 2.2, 2.3, 2.4_

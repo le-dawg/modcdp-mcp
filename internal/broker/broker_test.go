@@ -699,3 +699,363 @@ func TestBrokerListProfilesLastActivityExtVersionAndOpenTabStamping(t *testing.T
 		t.Fatalf("expected Mod.openTab result stamped with profile metadata, got: %#v", openResult)
 	}
 }
+
+func TestBrokerReloadExtensions_ZeroProfiles(t *testing.T) {
+	sock := freeSock(t)
+	_ = startBroker(t, 29912, 29913, sock)
+
+	resp := ipcCall(t, sock, map[string]interface{}{
+		"action": "reload_extensions",
+	})
+	if resp["error"] != nil {
+		t.Fatalf("expected no error for zero connected profiles, got: %#v", resp)
+	}
+	if int(resp["requested"].(float64)) != 0 || int(resp["reloaded"].(float64)) != 0 || int(resp["failed"].(float64)) != 0 {
+		t.Fatalf("expected requested=0, reloaded=0, failed=0, got: %#v", resp)
+	}
+	results, ok := resp["results"].([]interface{})
+	if !ok || len(results) != 0 {
+		t.Fatalf("expected empty results slice, got: %#v", resp["results"])
+	}
+}
+
+func dialAndServeReloadMock(
+	t *testing.T,
+	wsURL string,
+	portTag string,
+	instanceID string,
+	brand string,
+	profileName string,
+	email string,
+	buildHash string,
+	extVersion string,
+	sessionNonce int64,
+	onReload func(msg map[string]interface{}) map[string]interface{},
+) (*websocket.Conn, chan struct{}) {
+	t.Helper()
+	c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial %s (%s): %v", wsURL, instanceID, err)
+	}
+	hello := map[string]interface{}{
+		"type":          "modcdp.reverse.hello",
+		"browser":       portTag,
+		"instance_id":   instanceID,
+		"browser_brand": brand,
+		"profile_name":  profileName,
+		"email":         email,
+		"session_nonce": sessionNonce,
+		"ext_version":   extVersion,
+		"build_hash":    buildHash,
+	}
+	if err := c.WriteJSON(hello); err != nil {
+		c.Close()
+		t.Fatalf("hello (%s): %v", instanceID, err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			_, raw, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			var msg map[string]interface{}
+			if err := json.Unmarshal(raw, &msg); err != nil {
+				continue
+			}
+			if msg["method"] == "Mod.reloadSelf" {
+				reply := onReload(msg)
+				reply["id"] = msg["id"]
+				_ = c.WriteJSON(reply)
+			}
+		}
+	}()
+	return c, done
+}
+
+func TestBrokerReloadExtensions_MultiProfileFanOut(t *testing.T) {
+	sock := freeSock(t)
+	_ = startBroker(t, 29922, 29923, sock)
+	mainWS := "ws://127.0.0.1:29922"
+	devWS := "ws://127.0.0.1:29923"
+
+	var seenMu = make(chan string, 3)
+	okHandler := func(id string) func(map[string]interface{}) map[string]interface{} {
+		return func(msg map[string]interface{}) map[string]interface{} {
+			params, _ := msg["params"].(map[string]interface{})
+			delay := 50.0
+			if d, ok := params["delay_ms"].(float64); ok {
+				delay = d
+			}
+			seenMu <- id
+			return map[string]interface{}{
+				"result": map[string]interface{}{
+					"reloading":  true,
+					"delay_ms":   delay,
+					"build_hash": "hash-old",
+				},
+			}
+		}
+	}
+
+	c1, _ := dialAndServeReloadMock(t, mainWS, "main", "uuid-chrome-1", "chrome", "Dabbido AIR", "air@test.local", "hash-c1", "0.2.0", 1001, okHandler("uuid-chrome-1"))
+	defer c1.Close()
+	c2, _ := dialAndServeReloadMock(t, mainWS, "main", "uuid-edge-1", "edge", "Work Edge", "edge@test.local", "hash-e1", "0.2.0", 1002, okHandler("uuid-edge-1"))
+	defer c2.Close()
+	c3, _ := dialAndServeReloadMock(t, devWS, "dev", "uuid-dev-1", "chrome-dev", "Dev Profile", "dev@test.local", "hash-d1", "0.2.0", 1003, okHandler("uuid-dev-1"))
+	defer c3.Close()
+
+	time.Sleep(80 * time.Millisecond)
+
+	resp := ipcCall(t, sock, map[string]interface{}{
+		"action": "reload_extensions",
+		"params": map[string]interface{}{"delay_ms": 75},
+	})
+	if resp["error"] != nil {
+		t.Fatalf("unexpected error: %#v", resp)
+	}
+	if int(resp["requested"].(float64)) != 3 || int(resp["reloaded"].(float64)) != 3 || int(resp["failed"].(float64)) != 0 {
+		t.Fatalf("expected requested=3, reloaded=3, failed=0, got: %#v", resp)
+	}
+	results, ok := resp["results"].([]interface{})
+	if !ok || len(results) != 3 {
+		t.Fatalf("expected 3 results, got: %#v", resp["results"])
+	}
+
+	byInstance := map[string]map[string]interface{}{}
+	for _, r := range results {
+		rm := r.(map[string]interface{})
+		inst, _ := rm["instance_id"].(string)
+		byInstance[inst] = rm
+	}
+
+	expected := map[string]struct {
+		brand string
+		name  string
+		hash  string
+	}{
+		"uuid-chrome-1": {brand: "chrome", name: "Dabbido AIR", hash: "hash-c1"},
+		"uuid-edge-1":   {brand: "edge", name: "Work Edge", hash: "hash-e1"},
+		"uuid-dev-1":    {brand: "chrome-dev", name: "Dev Profile", hash: "hash-d1"},
+	}
+	for inst, exp := range expected {
+		rm, ok := byInstance[inst]
+		if !ok {
+			t.Fatalf("missing outcome for %s in %#v", inst, results)
+		}
+		if rm["status"] != "reloading" {
+			t.Fatalf("expected status=reloading for %s, got %#v", inst, rm)
+		}
+		if rm["slot_id"] == "" || rm["browser_brand"] != exp.brand || rm["profile_name"] != exp.name || rm["previous_build_hash"] != exp.hash {
+			t.Fatalf("unexpected outcome fields for %s: %#v", inst, rm)
+		}
+	}
+	if len(seenMu) != 3 {
+		t.Fatalf("expected Mod.reloadSelf dispatched to 3 slots, got %d", len(seenMu))
+	}
+}
+
+func TestBrokerReloadExtensions_FilterAndNotFound(t *testing.T) {
+	sock := freeSock(t)
+	_ = startBroker(t, 29932, 29933, sock)
+	mainWS := "ws://127.0.0.1:29932"
+
+	okHandler := func(msg map[string]interface{}) map[string]interface{} {
+		return map[string]interface{}{"result": map[string]interface{}{"reloading": true}}
+	}
+
+	c1, _ := dialAndServeReloadMock(t, mainWS, "main", "uuid-filter-air", "chrome", "Dabbido AIR", "air@test.local", "hash-air", "0.2.0", 2001, okHandler)
+	defer c1.Close()
+	c2, _ := dialAndServeReloadMock(t, mainWS, "main", "uuid-filter-edge", "edge", "Work Edge", "edge@test.local", "hash-edge", "0.2.0", 2002, okHandler)
+	defer c2.Close()
+
+	time.Sleep(80 * time.Millisecond)
+
+	// Matching explicit filter reloads only the matching slot
+	resp := ipcCall(t, sock, map[string]interface{}{
+		"action":  "reload_extensions",
+		"browser": "Dabbido AIR",
+	})
+	if resp["error"] != nil {
+		t.Fatalf("unexpected error for matching filter: %#v", resp)
+	}
+	if int(resp["requested"].(float64)) != 1 || int(resp["reloaded"].(float64)) != 1 || int(resp["failed"].(float64)) != 0 {
+		t.Fatalf("expected requested=1, reloaded=1, failed=0, got: %#v", resp)
+	}
+	results := resp["results"].([]interface{})
+	if len(results) != 1 || results[0].(map[string]interface{})["instance_id"] != "uuid-filter-air" {
+		t.Fatalf("expected only uuid-filter-air reloaded, got: %#v", results)
+	}
+
+	// Non-matching explicit filter returns PROFILE_NOT_FOUND
+	notFoundResp := ipcCall(t, sock, map[string]interface{}{
+		"action":  "reload_extensions",
+		"browser": "nonexistent-browser-xyz",
+	})
+	errObj, ok := notFoundResp["error"].(map[string]interface{})
+	if !ok || errObj["code"] != "PROFILE_NOT_FOUND" {
+		t.Fatalf("expected PROFILE_NOT_FOUND error, got: %#v", notFoundResp)
+	}
+}
+
+func TestBrokerReloadExtensions_LegacyUnsupportedIsolation(t *testing.T) {
+	sock := freeSock(t)
+	_ = startBroker(t, 29942, 29943, sock)
+	mainWS := "ws://127.0.0.1:29942"
+
+	okHandler := func(msg map[string]interface{}) map[string]interface{} {
+		return map[string]interface{}{"result": map[string]interface{}{"reloading": true}}
+	}
+	legacyHandler := func(msg map[string]interface{}) map[string]interface{} {
+		return map[string]interface{}{
+			"error": map[string]interface{}{
+				"code":    -32601,
+				"message": "No service-worker command registered for Mod.reloadSelf",
+			},
+		}
+	}
+
+	c1, _ := dialAndServeReloadMock(t, mainWS, "main", "uuid-healthy-1", "chrome", "Healthy One", "h1@test.local", "hash-h1", "0.2.0", 3001, okHandler)
+	defer c1.Close()
+	c2, _ := dialAndServeReloadMock(t, mainWS, "main", "uuid-healthy-2", "edge", "Healthy Two", "h2@test.local", "hash-h2", "0.2.0", 3002, okHandler)
+	defer c2.Close()
+	c3, _ := dialAndServeReloadMock(t, mainWS, "main", "uuid-legacy-1", "chrome", "Legacy Worker", "leg@test.local", "hash-leg", "0.1.0", 3003, legacyHandler)
+	defer c3.Close()
+
+	time.Sleep(80 * time.Millisecond)
+
+	resp := ipcCall(t, sock, map[string]interface{}{
+		"action": "reload_extensions",
+	})
+	if resp["error"] != nil {
+		t.Fatalf("expected no top-level error when one slot is unsupported, got: %#v", resp)
+	}
+	if int(resp["requested"].(float64)) != 3 || int(resp["reloaded"].(float64)) != 2 || int(resp["failed"].(float64)) != 1 {
+		t.Fatalf("expected requested=3, reloaded=2, failed=1, got: %#v", resp)
+	}
+	results := resp["results"].([]interface{})
+	byInst := map[string]map[string]interface{}{}
+	for _, r := range results {
+		rm := r.(map[string]interface{})
+		byInst[rm["instance_id"].(string)] = rm
+	}
+	if byInst["uuid-healthy-1"]["status"] != "reloading" || byInst["uuid-healthy-2"]["status"] != "reloading" {
+		t.Fatalf("expected healthy siblings to report reloading, got: %#v", byInst)
+	}
+	leg := byInst["uuid-legacy-1"]
+	if leg["status"] != "unsupported" || leg["error"] == "" {
+		t.Fatalf("expected legacy slot status=unsupported with error message, got: %#v", leg)
+	}
+}
+
+func TestBrokerReloadExtensions_PostReloadReconnectSupersedes(t *testing.T) {
+	sock := freeSock(t)
+	_ = startBroker(t, 29952, 29953, sock)
+	mainWS := "ws://127.0.0.1:29952"
+
+	okHandler := func(msg map[string]interface{}) map[string]interface{} {
+		return map[string]interface{}{"result": map[string]interface{}{"reloading": true}}
+	}
+
+	// Connect target profile and a sibling profile
+	cOld, _, err := websocket.DefaultDialer.Dial(mainWS, nil)
+	if err != nil {
+		t.Fatalf("dial cOld: %v", err)
+	}
+	defer cOld.Close()
+
+	if err := cOld.WriteJSON(map[string]interface{}{
+		"type":          "modcdp.reverse.hello",
+		"browser":       "main",
+		"instance_id":   "uuid-reconnect-target",
+		"browser_brand": "chrome",
+		"profile_name":  "Reconnect Target",
+		"email":         "target@test.local",
+		"session_nonce": 4001,
+		"ext_version":   "0.2.0",
+		"build_hash":    "hash-v1",
+	}); err != nil {
+		t.Fatalf("hello cOld: %v", err)
+	}
+
+	oldClosedCh := make(chan struct {
+		code int
+		text string
+	}, 1)
+	go func() {
+		for {
+			_, raw, err := cOld.ReadMessage()
+			if err != nil {
+				if ce, ok := err.(*websocket.CloseError); ok {
+					oldClosedCh <- struct {
+						code int
+						text string
+					}{code: ce.Code, text: ce.Text}
+				} else {
+					oldClosedCh <- struct {
+						code int
+						text string
+					}{code: -1, text: err.Error()}
+				}
+				return
+			}
+			var msg map[string]interface{}
+			if json.Unmarshal(raw, &msg) == nil && msg["method"] == "Mod.reloadSelf" {
+				_ = cOld.WriteJSON(map[string]interface{}{
+					"id":     msg["id"],
+					"result": map[string]interface{}{"reloading": true},
+				})
+			}
+		}
+	}()
+
+	cSibling, _ := dialAndServeReloadMock(t, mainWS, "main", "uuid-sibling-keep", "edge", "Sibling Keep", "sib@test.local", "hash-sib", "0.2.0", 4002, okHandler)
+	defer cSibling.Close()
+
+	time.Sleep(80 * time.Millisecond)
+
+	// Trigger reload on target only
+	reloadResp := ipcCall(t, sock, map[string]interface{}{
+		"action":  "reload_extensions",
+		"browser": "Reconnect Target",
+	})
+	if int(reloadResp["reloaded"].(float64)) != 1 {
+		t.Fatalf("expected reloaded=1, got: %#v", reloadResp)
+	}
+
+	// Reconnect target with newer session_nonce and updated build_hash + ext_version
+	cNew, _ := dialAndServeReloadMock(t, mainWS, "main", "uuid-reconnect-target", "chrome", "Reconnect Target", "target@test.local", "hash-v2", "0.2.1", 4099, okHandler)
+	defer cNew.Close()
+
+	select {
+	case closed := <-oldClosedCh:
+		if closed.code != 1001 || closed.text != "superseded" {
+			t.Fatalf("expected old connection closed with 1001 'superseded', got code=%d text=%q", closed.code, closed.text)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for old connection to be superseded")
+	}
+
+	time.Sleep(60 * time.Millisecond)
+
+	// Verify list_profiles reflects updated build_hash and ext_version while sibling is undisturbed
+	listResp := ipcCall(t, sock, map[string]interface{}{"action": "list_profiles"})
+	profiles := listResp["profiles"].([]interface{})
+	if len(profiles) != 2 {
+		t.Fatalf("expected 2 profiles after reconnect, got %d: %#v", len(profiles), profiles)
+	}
+	byInst := map[string]map[string]interface{}{}
+	for _, p := range profiles {
+		pm := p.(map[string]interface{})
+		byInst[pm["instance_id"].(string)] = pm
+	}
+	targetProf := byInst["uuid-reconnect-target"]
+	if targetProf["build_hash"] != "hash-v2" || targetProf["ext_version"] != "0.2.1" || targetProf["state"] != "READY" {
+		t.Fatalf("expected updated target profile metadata, got: %#v", targetProf)
+	}
+	sibProf := byInst["uuid-sibling-keep"]
+	if sibProf["build_hash"] != "hash-sib" || sibProf["state"] != "READY" {
+		t.Fatalf("expected sibling profile undisturbed, got: %#v", sibProf)
+	}
+}

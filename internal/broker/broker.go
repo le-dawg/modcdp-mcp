@@ -840,6 +840,9 @@ func (b *Broker) handleIpcRequest(data []byte) []byte {
 	case "send":
 		return b.handleSendRequest(req)
 
+	case "reload_extensions":
+		return b.handleReloadExtensions(req)
+
 	default:
 		out, _ := json.Marshal(map[string]interface{}{
 			"error": map[string]interface{}{
@@ -1154,6 +1157,152 @@ func (b *Broker) handleSendRequest(req IpcRequest) []byte {
 	}
 
 	return b.sendToSingleSlot(matchedSlots[0], req)
+}
+
+// ReloadSlotOutcome captures the per-profile result of an action: "reload_extensions" broadcast.
+type ReloadSlotOutcome struct {
+	SlotID            string `json:"slot_id"`
+	InstanceID        string `json:"instance_id"`
+	BrowserBrand      string `json:"browser_brand"`
+	ProfileName       string `json:"profile_name,omitempty"`
+	PreviousBuildHash string `json:"previous_build_hash,omitempty"`
+	Status            string `json:"status"` // "reloading" | "unsupported" | "error"
+	Error             string `json:"error,omitempty"`
+}
+
+func isUnsupportedReloadError(errObj map[string]interface{}, errMsg string) bool {
+	if codeNum, ok := errObj["code"].(float64); ok && int(codeNum) == -32601 {
+		return true
+	}
+	return strings.Contains(errMsg, "Unsupported") ||
+		strings.Contains(errMsg, "No service-worker command registered")
+}
+
+// handleReloadExtensions fans out Mod.reloadSelf in parallel across all matching StateReady slots.
+func (b *Broker) handleReloadExtensions(req IpcRequest) []byte {
+	b.refreshPendingCorrelations()
+
+	rawFilter := strings.TrimSpace(strings.ToLower(req.Browser))
+	isWildcard := rawFilter == "" || rawFilter == "any" || rawFilter == "all" || rawFilter == "*"
+
+	matchedSlots, err := MatchSlots(req.Browser, b.allSlots(), true)
+	if err != nil {
+		if isWildcard {
+			out, _ := json.Marshal(map[string]interface{}{
+				"requested": 0,
+				"reloaded":  0,
+				"failed":    0,
+				"results":   []ReloadSlotOutcome{},
+			})
+			return out
+		}
+		errStr := err.Error()
+		switch {
+		case strings.HasPrefix(errStr, string(ErrProfileNotFound)):
+			out, _ := json.Marshal(map[string]interface{}{
+				"error": map[string]interface{}{
+					"code":    string(ErrProfileNotFound),
+					"message": errStr,
+				},
+			})
+			return out
+		case strings.HasPrefix(errStr, string(ErrAmbiguousProfile)):
+			out, _ := json.Marshal(map[string]interface{}{
+				"error": map[string]interface{}{
+					"code":    string(ErrAmbiguousProfile),
+					"message": errStr,
+				},
+			})
+			return out
+		default:
+			return b.browserUnavailableErr(req.Browser)
+		}
+	}
+
+	delayMs := 50
+	if req.Params != nil {
+		switch v := req.Params["delay_ms"].(type) {
+		case float64:
+			delayMs = int(v)
+		case int:
+			delayMs = v
+		}
+	}
+
+	timeoutMs := req.TimeoutMs
+	if timeoutMs <= 0 {
+		timeoutMs = 3000
+	}
+
+	sendReq := IpcRequest{
+		Action:    "send",
+		Method:    "Mod.reloadSelf",
+		Params:    map[string]interface{}{"delay_ms": delayMs},
+		TimeoutMs: timeoutMs,
+	}
+
+	outcomes := make([]ReloadSlotOutcome, len(matchedSlots))
+	var wg sync.WaitGroup
+	for i, s := range matchedSlots {
+		wg.Add(1)
+		go func(idx int, slot *BrowserSlot) {
+			defer wg.Done()
+			meta := slot.Meta()
+			outcome := ReloadSlotOutcome{
+				SlotID:            meta.SlotID,
+				InstanceID:        meta.InstanceID,
+				BrowserBrand:      meta.BrowserBrand,
+				ProfileName:       meta.ProfileName,
+				PreviousBuildHash: meta.BuildHash,
+			}
+
+			raw := b.sendToSingleSlot(slot, sendReq)
+			var parsed map[string]interface{}
+			if err := json.Unmarshal(raw, &parsed); err != nil || parsed == nil {
+				outcome.Status = "error"
+				outcome.Error = "invalid response from extension slot"
+				outcomes[idx] = outcome
+				return
+			}
+
+			if errObj, hasErr := parsed["error"].(map[string]interface{}); hasErr && errObj != nil {
+				errMsg, _ := errObj["message"].(string)
+				if errMsg == "" {
+					errMsg = fmt.Sprintf("%v", errObj)
+				}
+				if isUnsupportedReloadError(errObj, errMsg) {
+					outcome.Status = "unsupported"
+				} else {
+					outcome.Status = "error"
+				}
+				outcome.Error = errMsg
+				outcomes[idx] = outcome
+				return
+			}
+
+			outcome.Status = "reloading"
+			outcomes[idx] = outcome
+		}(i, s)
+	}
+	wg.Wait()
+
+	reloaded := 0
+	failed := 0
+	for _, o := range outcomes {
+		if o.Status == "reloading" {
+			reloaded++
+		} else {
+			failed++
+		}
+	}
+
+	out, _ := json.Marshal(map[string]interface{}{
+		"requested": len(matchedSlots),
+		"reloaded":  reloaded,
+		"failed":    failed,
+		"results":   outcomes,
+	})
+	return out
 }
 
 func (b *Broker) browserUnavailableErr(browser string) []byte {
