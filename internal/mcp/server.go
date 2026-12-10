@@ -25,6 +25,15 @@ type JsonRpcRequest struct {
 
 var imageRegex = regexp.MustCompile(`^data:([^;]+);base64,(.+)$`)
 
+var nonFallbackErrorCodes = map[string]bool{
+	"AMBIGUOUS_PROFILE":   true,
+	"PROFILE_NOT_FOUND":   true,
+	"BROWSER_UNAVAILABLE": true,
+	"BROWSER_CONNECTING":  true,
+	"SESSION_STALE":       true,
+	"EVAL_TIMEOUT":        true,
+}
+
 func SendToBroker(sockPath string, req map[string]interface{}, retries int) (map[string]interface{}, error) {
 	conn, err := net.Dial("unix", sockPath)
 	if err != nil {
@@ -59,7 +68,16 @@ func SendToBroker(sockPath string, req map[string]interface{}, retries int) (map
 	}
 	defer conn.Close()
 
-	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	deadline := 30 * time.Second
+	if rawTimeout, ok := req["timeoutMs"]; ok && rawTimeout != nil {
+		if tm, err := parseNumber(rawTimeout); err == nil && tm > 0 {
+			needed := time.Duration(tm)*time.Millisecond + 5*time.Second
+			if needed > deadline {
+				deadline = needed
+			}
+		}
+	}
+	_ = conn.SetDeadline(time.Now().Add(deadline))
 
 	reqBytes, err := json.Marshal(req)
 	if err != nil {
@@ -97,6 +115,72 @@ func formatResult(v interface{}) string {
 		return fmt.Sprintf("%v", v)
 	}
 	return string(b)
+}
+
+func buildToolSuccessPayload(result interface{}) map[string]interface{} {
+	if resMap, ok := result.(map[string]interface{}); ok && resMap != nil {
+		if dataURL, ok := resMap["dataUrl"].(string); ok {
+			if matches := imageRegex.FindStringSubmatch(dataURL); matches != nil {
+				return map[string]interface{}{
+					"content": []map[string]interface{}{
+						{
+							"type":     "image",
+							"mimeType": matches[1],
+							"data":     matches[2],
+						},
+					},
+				}
+			}
+		}
+	}
+	return map[string]interface{}{
+		"content": []map[string]interface{}{
+			{
+				"type": "text",
+				"text": formatResult(result),
+			},
+		},
+	}
+}
+
+func shouldTryFallback(errVal interface{}) bool {
+	errMap, ok := errVal.(map[string]interface{})
+	if !ok || errMap == nil {
+		return false
+	}
+	if codeStr, ok := errMap["code"].(string); ok && nonFallbackErrorCodes[codeStr] {
+		return false
+	}
+	msg, _ := errMap["message"].(string)
+	for code := range nonFallbackErrorCodes {
+		if strings.HasPrefix(msg, code) {
+			return false
+		}
+	}
+	if codeNum, err := parseNumber(errMap["code"]); err == nil && codeNum == -32601 {
+		return true
+	}
+	lowerMsg := strings.ToLower(msg)
+	return strings.Contains(lowerMsg, "unknown method") ||
+		strings.Contains(lowerMsg, "method not found") ||
+		strings.Contains(lowerMsg, "no service-worker command registered") ||
+		strings.Contains(lowerMsg, "unsupported")
+}
+
+func formatBrokerError(errVal interface{}) string {
+	errMap, ok := errVal.(map[string]interface{})
+	if !ok {
+		return fmt.Sprintf("%v", errVal)
+	}
+	msgStr, hasMsg := errMap["message"].(string)
+	if !hasMsg {
+		raw, _ := json.Marshal(errMap)
+		return string(raw)
+	}
+	if codeStr, ok := errMap["code"].(string); ok && codeStr != "" && !strings.Contains(msgStr, codeStr) {
+		return fmt.Sprintf("%s: %s", codeStr, msgStr)
+	}
+	return msgStr
 }
 
 func RunMcpServer(in io.Reader, out io.Writer, sockPath string) error {
@@ -177,12 +261,23 @@ func RunMcpServer(in io.Reader, out io.Writer, sockPath string) error {
 				return
 			}
 
-			brokerReq := map[string]interface{}{
-				"action":  "send",
-				"browser": cmd.Browser,
-				"method":  cmd.Method,
-				"params":  cmd.Params,
+			var brokerReq map[string]interface{}
+			if cmd.Action == "list_profiles" {
+				brokerReq = map[string]interface{}{
+					"action": "list_profiles",
+				}
+			} else {
+				brokerReq = map[string]interface{}{
+					"action":  "send",
+					"browser": cmd.Browser,
+					"method":  cmd.Method,
+					"params":  cmd.Params,
+				}
+				if cmd.TimeoutMs > 0 {
+					brokerReq["timeoutMs"] = cmd.TimeoutMs
+				}
 			}
+
 			brokerRes, err := SendToBroker(sockPath, brokerReq, 2)
 			if err != nil {
 				sendResponse(req.ID, map[string]interface{}{
@@ -199,11 +294,16 @@ func RunMcpServer(in io.Reader, out io.Writer, sockPath string) error {
 
 			// Check if broker returned an error
 			if errVal, exists := brokerRes["error"]; exists && errVal != nil {
-				// Try fallback expression if available
-				if cmd.FallbackExpression != "" {
+				// Execute FallbackExpression only for missing/unsupported extension methods, pinned to resolved_slot_id.
+				if cmd.FallbackExpression != "" && shouldTryFallback(errVal) {
+					resolvedSlot, _ := brokerRes["resolved_slot_id"].(string)
+					fallbackTarget := strings.TrimSpace(resolvedSlot)
+					if fallbackTarget == "" {
+						fallbackTarget = cmd.Browser
+					}
 					fallbackReq := map[string]interface{}{
 						"action":  "send",
-						"browser": cmd.Browser,
+						"browser": fallbackTarget,
 						"method":  "Mod.evaluate",
 						"params": map[string]interface{}{
 							"expression": cmd.FallbackExpression,
@@ -211,28 +311,9 @@ func RunMcpServer(in io.Reader, out io.Writer, sockPath string) error {
 					}
 					fallbackRes, fbErr := SendToBroker(sockPath, fallbackReq, 1)
 					if fbErr == nil && fallbackRes["error"] == nil {
-						sendResponse(req.ID, map[string]interface{}{
-							"content": []map[string]interface{}{
-								{
-									"type": "text",
-									"text": formatResult(fallbackRes["result"]),
-								},
-							},
-						})
+						sendResponse(req.ID, buildToolSuccessPayload(fallbackRes["result"]))
 						return
 					}
-				}
-
-				var errMsg string
-				if errMap, ok := errVal.(map[string]interface{}); ok {
-					if msgStr, ok := errMap["message"].(string); ok {
-						errMsg = msgStr
-					} else {
-						raw, _ := json.Marshal(errMap)
-						errMsg = string(raw)
-					}
-				} else {
-					errMsg = fmt.Sprintf("%v", errVal)
 				}
 
 				sendResponse(req.ID, map[string]interface{}{
@@ -240,39 +321,25 @@ func RunMcpServer(in io.Reader, out io.Writer, sockPath string) error {
 					"content": []map[string]interface{}{
 						{
 							"type": "text",
-							"text": fmt.Sprintf("Broker error: %s", errMsg),
+							"text": fmt.Sprintf("Broker error: %s", formatBrokerError(errVal)),
 						},
 					},
 				})
 				return
 			}
 
-			// Check if response contains an image
-			if resMap, ok := brokerRes["result"].(map[string]interface{}); ok && resMap != nil {
-				if dataURL, ok := resMap["dataUrl"].(string); ok {
-					if matches := imageRegex.FindStringSubmatch(dataURL); matches != nil {
-						sendResponse(req.ID, map[string]interface{}{
-							"content": []map[string]interface{}{
-								{
-									"type":     "image",
-									"mimeType": matches[1],
-									"data":     matches[2],
-								},
-							},
-						})
-						return
+			if cmd.Action == "list_profiles" {
+				payload := interface{}(brokerRes)
+				if _, hasProfiles := brokerRes["profiles"]; !hasProfiles {
+					if resVal, hasRes := brokerRes["result"]; hasRes && resVal != nil {
+						payload = resVal
 					}
 				}
+				sendResponse(req.ID, buildToolSuccessPayload(payload))
+				return
 			}
 
-			sendResponse(req.ID, map[string]interface{}{
-				"content": []map[string]interface{}{
-					{
-						"type": "text",
-						"text": formatResult(brokerRes["result"]),
-					},
-				},
-			})
+			sendResponse(req.ID, buildToolSuccessPayload(brokerRes["result"]))
 
 		default:
 			sendError(req.ID, -32601, fmt.Sprintf("Method not found: %s", req.Method), nil)

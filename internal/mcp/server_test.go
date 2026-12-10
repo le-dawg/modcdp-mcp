@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -44,17 +45,48 @@ func TestMcpServerLifecycle(t *testing.T) {
 					var req map[string]interface{}
 					_ = json.Unmarshal(line, &req)
 
+					action, _ := req["action"].(string)
 					method, _ := req["method"].(string)
 					var resp map[string]interface{}
 
-					if method == "Mod.getActiveTab" {
+					if action == "list_profiles" {
 						resp = map[string]interface{}{
+							"profiles": []map[string]interface{}{
+								{
+									"slot_id":       "chrome:dabbido-everything-air",
+									"profile_name":  "Dabbidō (everything AIR)",
+									"email":         "fukksta69@gmail.com",
+									"browser_brand": "chrome",
+									"state":         "READY",
+								},
+							},
+						}
+					} else if method == "Mod.getActiveTab" {
+						resp = map[string]interface{}{
+							"resolved_slot_id": "chrome:dabbido-everything-air",
 							"result": map[string]interface{}{
 								"id":       42,
 								"title":    "Active Tab 42",
 								"url":      "https://test.local",
 								"windowId": 1,
 								"active":   true,
+							},
+						}
+					} else if method == "Mod.captureActiveTabScreenshot" {
+						resp = map[string]interface{}{
+							"resolved_slot_id": "chrome:dabbido-everything-air",
+							"result": map[string]interface{}{
+								"format":  "png",
+								"dataUrl": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+							},
+						}
+					} else if method == "Mod.focusTab" {
+						// Simulate legacy extension without Mod.focusTab to test FallbackExpression slot pinning!
+						resp = map[string]interface{}{
+							"resolved_slot_id": "chrome:pinned-slot-id",
+							"error": map[string]interface{}{
+								"code":    -32601,
+								"message": "Unknown method Mod.focusTab",
 							},
 						}
 					} else if method == "Mod.evaluate" {
@@ -69,7 +101,10 @@ func TestMcpServerLifecycle(t *testing.T) {
 							}
 						} else {
 							resp = map[string]interface{}{
-								"result": "evaluated-ok",
+								"result": map[string]interface{}{
+									"evaluated":      "ok",
+									"pinned_browser": req["browser"],
+								},
 							}
 						}
 					} else {
@@ -143,8 +178,38 @@ func TestMcpServerLifecycle(t *testing.T) {
 		"method":  "tools/list",
 	})
 	toolsList, ok := listResp["result"].(map[string]interface{})["tools"].([]interface{})
-	if !ok || len(toolsList) != 6 {
-		t.Errorf("expected 6 tools, got: %v", listResp)
+	if !ok || len(toolsList) != 12 {
+		t.Errorf("expected 12 tools, got: %v", listResp)
+	}
+
+	// 5b. Test tools/call: list_profiles
+	profResp := sendRpc(map[string]interface{}{
+		"jsonrpc": "2.0",
+		"id":      25,
+		"method":  "tools/call",
+		"params": map[string]interface{}{
+			"name":      "list_profiles",
+			"arguments": map[string]interface{}{},
+		},
+	})
+	profContent := profResp["result"].(map[string]interface{})["content"].([]interface{})
+	if !strings.Contains(profContent[0].(map[string]interface{})["text"].(string), "chrome:dabbido-everything-air") {
+		t.Errorf("expected list_profiles to include chrome:dabbido-everything-air, got: %v", profResp)
+	}
+
+	// 5c. Test fallback slot pinning on focus_tab
+	focusResp := sendRpc(map[string]interface{}{
+		"jsonrpc": "2.0",
+		"id":      26,
+		"method":  "tools/call",
+		"params": map[string]interface{}{
+			"name":      "focus_tab",
+			"arguments": map[string]interface{}{"tab_id": 42, "profile": "Dabbido AIR"},
+		},
+	})
+	focusContent := focusResp["result"].(map[string]interface{})["content"].([]interface{})
+	if !strings.Contains(focusContent[0].(map[string]interface{})["text"].(string), "chrome:pinned-slot-id") {
+		t.Errorf("expected FallbackExpression to be pinned to resolved_slot_id 'chrome:pinned-slot-id', got: %v", focusResp)
 	}
 
 	// 6. Test tools/call: get_active_tab
@@ -333,4 +398,241 @@ func TestMcpServerConcurrentRequests(t *testing.T) {
 	}
 	_ = outWriter.Close()
 	<-readerDone
+}
+
+func TestMcpServerFallbackGuardsAndJsonFormatting(t *testing.T) {
+	testSockPath := fmt.Sprintf("/tmp/modcdp-test-mcpfb-%d.sock", time.Now().UnixNano())
+	t.Cleanup(func() { _ = os.Remove(testSockPath) })
+
+	ln, err := net.Listen("unix", testSockPath)
+	if err != nil {
+		t.Fatalf("failed to listen on mock broker: %v", err)
+	}
+	defer ln.Close()
+
+	var mu sync.Mutex
+	fallbackCalls := 0
+	var lastFallbackBrowser string
+	var lastRequest map[string]interface{}
+	var nextPrimaryResp map[string]interface{}
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				reader := bufio.NewReader(c)
+				for {
+					line, err := reader.ReadBytes('\n')
+					line = bytes.TrimSpace(line)
+					if len(line) == 0 {
+						if err != nil {
+							return
+						}
+						continue
+					}
+					var req map[string]interface{}
+					_ = json.Unmarshal(line, &req)
+					method, _ := req["method"].(string)
+
+					var resp map[string]interface{}
+					if method == "Mod.evaluate" {
+						mu.Lock()
+						fallbackCalls++
+						lastFallbackBrowser, _ = req["browser"].(string)
+						mu.Unlock()
+						resp = map[string]interface{}{
+							"result": map[string]interface{}{"fallback": true, "browser": req["browser"]},
+						}
+					} else {
+						mu.Lock()
+						lastRequest = req
+						resp = nextPrimaryResp
+						mu.Unlock()
+					}
+					b, _ := json.Marshal(resp)
+					_, _ = c.Write(append(b, '\n'))
+				}
+			}(conn)
+		}
+	}()
+
+	inReader, inWriter := io.Pipe()
+	outReader, outWriter := io.Pipe()
+	serverDone := make(chan error, 1)
+	go func() {
+		serverDone <- RunMcpServer(inReader, outWriter, testSockPath)
+	}()
+
+	clientReader := bufio.NewReader(outReader)
+	sendCall := func(id int, tool string, args map[string]interface{}) map[string]interface{} {
+		req := map[string]interface{}{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"method":  "tools/call",
+			"params": map[string]interface{}{
+				"name":      tool,
+				"arguments": args,
+			},
+		}
+		b, _ := json.Marshal(req)
+		_, _ = inWriter.Write(append(b, '\n'))
+		line, err := clientReader.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("failed reading response: %v", err)
+		}
+		var res map[string]interface{}
+		if err := json.Unmarshal(line, &res); err != nil {
+			t.Fatalf("failed unmarshaling response: %v", err)
+		}
+		return res
+	}
+
+	// Non-fallback error codes (broker profile/availability/timeout + extension runtime error)
+	noFallbackCases := []struct {
+		name           string
+		resp           map[string]interface{}
+		expectTextPart string
+	}{
+		{
+			name: "AMBIGUOUS_PROFILE",
+			resp: map[string]interface{}{
+				"error": map[string]interface{}{
+					"code":    "AMBIGUOUS_PROFILE",
+					"message": "AMBIGUOUS_PROFILE: query \"any\" matched 2 profiles",
+				},
+			},
+			expectTextPart: "AMBIGUOUS_PROFILE",
+		},
+		{
+			name: "PROFILE_NOT_FOUND",
+			resp: map[string]interface{}{
+				"error": map[string]interface{}{
+					"code":    "PROFILE_NOT_FOUND",
+					"message": "PROFILE_NOT_FOUND: no connected profile matched \"nope\"",
+				},
+			},
+			expectTextPart: "PROFILE_NOT_FOUND",
+		},
+		{
+			name: "BROWSER_UNAVAILABLE",
+			resp: map[string]interface{}{
+				"error": map[string]interface{}{
+					"code":    "BROWSER_UNAVAILABLE",
+					"message": "BROWSER_UNAVAILABLE: No browser extension is connected",
+				},
+			},
+			expectTextPart: "BROWSER_UNAVAILABLE",
+		},
+		{
+			name: "EVAL_TIMEOUT",
+			resp: map[string]interface{}{
+				"resolved_slot_id": "chrome:air",
+				"error": map[string]interface{}{
+					"code":    "EVAL_TIMEOUT",
+					"message": "Command 'Mod.focusTab' timed out after 10000ms",
+				},
+			},
+			expectTextPart: "EVAL_TIMEOUT",
+		},
+		{
+			name: "RuntimeErrorNoTab",
+			resp: map[string]interface{}{
+				"resolved_slot_id": "chrome:air",
+				"error": map[string]interface{}{
+					"code":    float64(-32000),
+					"message": "No tab with id: 999",
+				},
+			},
+			expectTextPart: "No tab with id: 999",
+		},
+	}
+
+	for i, tc := range noFallbackCases {
+		mu.Lock()
+		fallbackCalls = 0
+		nextPrimaryResp = tc.resp
+		mu.Unlock()
+
+		res := sendCall(100+i, "focus_tab", map[string]interface{}{"tab_id": 999, "profile": "air"})
+		resultMap := res["result"].(map[string]interface{})
+		if resultMap["isError"] != true {
+			t.Fatalf("%s: expected isError=true, got %+v", tc.name, res)
+		}
+		text := resultMap["content"].([]interface{})[0].(map[string]interface{})["text"].(string)
+		if !strings.Contains(text, tc.expectTextPart) {
+			t.Errorf("%s: expected %q in error text, got %q", tc.name, tc.expectTextPart, text)
+		}
+		mu.Lock()
+		calls := fallbackCalls
+		mu.Unlock()
+		if calls != 0 {
+			t.Errorf("%s: fallback Mod.evaluate must NOT run, got %d calls", tc.name, calls)
+		}
+	}
+
+	// Extension -32601 with empty resolved_slot_id falls back to cmd.Browser
+	mu.Lock()
+	fallbackCalls = 0
+	lastFallbackBrowser = ""
+	nextPrimaryResp = map[string]interface{}{
+		"error": map[string]interface{}{
+			"code":    float64(-32601),
+			"message": "Unknown method Mod.focusTab",
+		},
+	}
+	mu.Unlock()
+
+	fbRes := sendCall(200, "focus_tab", map[string]interface{}{"tab_id": 42, "profile": "Dabbido AIR"})
+	fbResultMap := fbRes["result"].(map[string]interface{})
+	if fbResultMap["isError"] == true {
+		t.Fatalf("expected fallback to succeed, got error: %+v", fbRes)
+	}
+	mu.Lock()
+	if fallbackCalls != 1 || lastFallbackBrowser != "Dabbido AIR" {
+		t.Errorf("expected 1 fallback call pinned to cmd.Browser='Dabbido AIR', got calls=%d browser=%q", fallbackCalls, lastFallbackBrowser)
+	}
+	mu.Unlock()
+
+	// eval_in_tab returns clean formatted JSON
+	mu.Lock()
+	nextPrimaryResp = map[string]interface{}{
+		"resolved_slot_id": "chrome:air",
+		"result": map[string]interface{}{
+			"result": "Example Title",
+		},
+	}
+	mu.Unlock()
+	evalRes := sendCall(201, "eval_in_tab", map[string]interface{}{"tab_id": 42, "expression": "document.title", "profile": "air"})
+	evalText := evalRes["result"].(map[string]interface{})["content"].([]interface{})[0].(map[string]interface{})["text"].(string)
+	var evalDecoded map[string]interface{}
+	if err := json.Unmarshal([]byte(evalText), &evalDecoded); err != nil || evalDecoded["result"] != "Example Title" {
+		t.Errorf("expected clean formatted JSON from eval_in_tab, got %q (err=%v)", evalText, err)
+	}
+
+	// navigate_tab forwards buffered timeoutMs to brokerReq
+	navRes := sendCall(202, "navigate_tab", map[string]interface{}{"tab_id": 42, "url": "https://example.org", "profile": "air"})
+	if navRes["result"].(map[string]interface{})["isError"] == true {
+		t.Fatalf("navigate_tab unexpected error: %+v", navRes)
+	}
+	mu.Lock()
+	forwardedTimeout := lastRequest["timeoutMs"]
+	mu.Unlock()
+	if forwardedTimeout != float64(17000) {
+		t.Errorf("expected forwarded timeoutMs=17000 on navigate_tab, got %#v", forwardedTimeout)
+	}
+
+	_ = inWriter.Close()
+	select {
+	case err := <-serverDone:
+		if err != nil {
+			t.Errorf("server exited with error: %v", err)
+		}
+	case <-time.After(1 * time.Second):
+		t.Errorf("server did not exit cleanly")
+	}
+	_ = outWriter.Close()
 }

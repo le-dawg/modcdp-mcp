@@ -68,7 +68,7 @@
     - Observable done state: `go test ./internal/broker/... -v` passes all existing and new multi-slot concurrency, fan-out, and ambiguity tests.
 
 - [ ] 3. Upgrade MCP tool definitions, fallback slot pinning, and end-to-end verification
-  - [ ] 3.1 Expand `internal/mcp/tools.go` and `internal/mcp/server.go` with 12 profile-aware tools and fallback slot pinning
+  - [x] 3.1 Expand `internal/mcp/tools.go` and `internal/mcp/server.go` with 12 profile-aware tools and fallback slot pinning
     - _Boundary: MCPServerAndTools_
     - _Depends: 2.3_
     - _Requirements: 2.3, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 4.6, 5.5_
@@ -107,3 +107,4 @@
 ## Implementation Notes
 - Preserve `CanonicalExtensionID = "mdedooklbnfejodmnhmkdpkaedafkehf"` in both `internal/broker/broker.go` and `manifest.json` so existing unpacked extension installations keep their extension ID and permissions.
 - When legacy extension clients connect without `instance_id` (e.g., older test fixtures in `tests/broker.test.mjs`), synthesize a deterministic fallback `instance_id = "legacy:" + browserType` so backward-compatible single-slot tests continue to work seamlessly.
+- Task 3.1 Review (FYI for 3.2): `extension/src/server/native_mod_handlers.ts` returns `{ tabs: [...] }` for `Mod.findTabsByTitle`, while `internal/broker/broker.go` `extractTabsFromResult` currently unpacks `[]interface{}` or a single tab object; Task 3.2 should reconcile multi-profile `Mod.findTabsByTitle` `{ tabs: [...] }` unwrapping in `internal/broker/broker.go` so E2E fan-out works seamlessly with the compiled extension.
