@@ -87,7 +87,7 @@
     - Observable done state: `go build ./cmd/modcdp-mcp`, `npm run build:extensions`, `go test ./...`, and `npm test` all exit 0 with zero failures.
 
 - [ ] 4. Deploy canonical binary/extensions in-place, clear runtime caches/logs, and synchronize skills
-  - [ ] 4.1 Deploy canonical binary/extensions in-place, truncate bloated broker log, and clear cached MCP schemas
+  - [x] 4.1 Deploy canonical binary/extensions in-place, truncate bloated broker log, and clear cached MCP schemas
     - _Boundary: FilesystemCleanupAndDeploy_
     - _Depends: 3.2_
     - _Requirements: 7.1, 7.2, 7.3, 7.4_
