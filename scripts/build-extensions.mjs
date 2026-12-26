@@ -49,6 +49,9 @@ async function buildExtensions() {
     // Fallback if git is unavailable
   }
 
+  const pkg = JSON.parse(await readFile(path.join(ROOT, "package.json"), "utf8"));
+  const extVersion = (process.env.MODCDP_VERSION || pkg.version || "0.3.0").replace(/^v/, "");
+
   const baseManifestPath = existsSync(path.join(BASE_EXT, "manifest.json"))
     ? path.join(BASE_EXT, "manifest.json")
     : path.join(EXT_DIR, "manifest.json");
@@ -114,7 +117,7 @@ async function buildExtensions() {
     const manifest = {
       manifest_version: 3,
       name: `ModCDP Bridge (${slot.tag})`,
-      version: "0.2.0",
+      version: extVersion,
       description: `ModCDP multi-profile MCP bridge (${slot.tag}) on port ${slot.port}`,
       key: baseManifest.key,
       minimum_chrome_version: "116",

@@ -52,7 +52,7 @@ test("binary strings contain no forbidden legacy module name", () => {
   if (!existsSync(BIN)) {
     throw new Error(`Binary not found at ${BIN} — run: go build -o ./modcdp-mcp ./cmd/modcdp-mcp/`);
   }
-  const binStrings = execSync(`strings "${BIN}"`, { encoding: "utf8" });
+  const binStrings = execSync(`strings "${BIN}"`, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
   const forbidden = "github.com/modcdp/modcdp-harness";
   assert(
     !binStrings.includes(forbidden),
@@ -62,7 +62,7 @@ test("binary strings contain no forbidden legacy module name", () => {
 
 test("binary strings contain correct new module name", () => {
   if (!existsSync(BIN)) return; // skip if not built
-  const binStrings = execSync(`strings "${BIN}"`, { encoding: "utf8" });
+  const binStrings = execSync(`strings "${BIN}"`, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
   assert(
     binStrings.includes("github.com/dawgctor/modcdp-mcp"),
     `Expected module "github.com/dawgctor/modcdp-mcp" not found in binary strings`

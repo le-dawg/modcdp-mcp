@@ -101,7 +101,7 @@ async function startIsolatedBroker(t) {
     ["broker", `--main-port=${mainPort}`, `--dev-port=${devPort}`, `--socket-path=${sockPath}`],
     {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, HOME: tempHome },
+      env: { ...process.env, HOME: tempHome, XDG_CONFIG_HOME: path.join(tempHome, ".config") },
     }
   );
 
@@ -407,7 +407,10 @@ test("Broker legacy handshake without instance_id falls back to legacy:<portTag>
 test("Broker correlates instance_id via Local State and Local Extension Settings LevelDB on disk", async (t) => {
   const { mainPort, sockPath, tempHome } = await startIsolatedBroker(t);
 
-  const chromeRoot = path.join(tempHome, "Library", "Application Support", "Google", "Chrome");
+  const chromeRoot =
+    process.platform === "darwin"
+      ? path.join(tempHome, "Library", "Application Support", "Google", "Chrome")
+      : path.join(tempHome, ".config", "google-chrome");
   const extSettingsDir = path.join(chromeRoot, "Profile 19", "Local Extension Settings", "mdedooklbnfejodmnhmkdpkaedafkehf");
   mkdirSync(extSettingsDir, { recursive: true });
   writeFileSync(

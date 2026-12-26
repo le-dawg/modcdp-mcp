@@ -232,6 +232,29 @@ class ChromeDebuggerUpstreamTransport extends UpstreamTransport {
     return await this.debuggeeForTarget(targetId);
   }
 
+  async evalInTab(tabId: number, expression: string): Promise<unknown> {
+    const debuggee: chrome.debugger.Debuggee = { tabId };
+    await this.attachDebuggee(debuggee);
+    const wrapped = `(async () => { try { return await (${expression}); } catch (e) { if (e instanceof SyntaxError) { return await (async () => { ${expression} })(); } throw e; } })()`;
+    const evalResp = (await this.sendToDebugger(debuggee, "Runtime.evaluate", {
+      expression: wrapped,
+      awaitPromise: true,
+      returnByValue: true,
+      userGesture: true,
+    })) as {
+      result?: { type?: string; value?: unknown; description?: string };
+      exceptionDetails?: { text?: string; exception?: { description?: string } };
+    };
+    if (evalResp?.exceptionDetails) {
+      throw new Error(
+        evalResp.exceptionDetails.exception?.description ||
+          evalResp.exceptionDetails.text ||
+          "Runtime.evaluate failed",
+      );
+    }
+    return evalResp?.result?.value ?? null;
+  }
+
   private async attachDebuggee(debuggee: chrome.debugger.Debuggee) {
     this.resetIdleDetachTimer();
     const key = JSON.stringify(debuggee);

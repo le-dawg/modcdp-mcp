@@ -366,3 +366,37 @@ describe("Task 1.1 — Mod.reloadSelf native handler and pre-reload debugger det
     }
   });
 });
+
+describe("Mod.evalInTab CSP fallback", () => {
+  test("falls back to debuggerEvalFallback only when CSP blocks eval, keeping zero-debugger fast path otherwise", async () => {
+    let fallbackCalls = 0;
+    globalThis.chrome = {
+      scripting: {
+        executeScript: async ({ args }) => {
+          if (args[0] === "strict-csp") {
+            return [{ result: { ok: false, error: "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source" } }];
+          }
+          return [{ result: { ok: true, result: "fast-path" } }];
+        },
+      },
+    };
+
+    const { executeNativeModMethod } = await importTsModule("extension/src/server/native_mod_handlers.ts");
+
+    const fast = await executeNativeModMethod(
+      "Mod.evalInTab",
+      { tab_id: 1, expression: "ok" },
+      { debuggerEvalFallback: async () => { fallbackCalls += 1; return "fallback"; } },
+    );
+    assert.strictEqual(fast.result, "fast-path");
+    assert.strictEqual(fallbackCalls, 0);
+
+    const csp = await executeNativeModMethod(
+      "Mod.evalInTab",
+      { tab_id: 2, expression: "strict-csp" },
+      { debuggerEvalFallback: async (tabId, expr) => { fallbackCalls += 1; return `${tabId}:${expr}`; } },
+    );
+    assert.strictEqual(csp.result, "2:strict-csp");
+    assert.strictEqual(fallbackCalls, 1);
+  });
+});

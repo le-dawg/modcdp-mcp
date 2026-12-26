@@ -1,7 +1,7 @@
 # ModCDP-MCP ⚡
 
 [![CI](https://github.com/le-dawg/modcdp-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/le-dawg/modcdp-mcp/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v0.2.0-blue.svg)](https://github.com/le-dawg/modcdp-mcp/releases/tag/v0.2.0)
+[![Release](https://img.shields.io/badge/release-v0.3.0-blue.svg)](https://github.com/le-dawg/modcdp-mcp/releases/tag/v0.3.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Go Version](https://img.shields.io/badge/Go-1.23%2B-blue.svg)](https://golang.org)
 [![MCP Protocol](https://img.shields.io/badge/MCP-2024--11--05-green.svg)](https://modelcontextprotocol.io)

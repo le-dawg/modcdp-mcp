@@ -14,7 +14,7 @@ import (
 	"github.com/dawgctor/modcdp-mcp/internal/mcp"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 func parseBrokerConfig(args []string) broker.Config {
 	fs := flag.NewFlagSet("modcdp-mcp", flag.ContinueOnError)

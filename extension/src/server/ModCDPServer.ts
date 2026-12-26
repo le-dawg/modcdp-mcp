@@ -310,7 +310,16 @@ class ModCDPServer {
           this.client?.upstream as { detachAllDebuggees?: () => Promise<number> } | undefined
         )?.detachAllDebuggees?.();
       }
-      const nativeResult = await executeNativeModMethod(method, params);
+      const upstreamEval = this.client?.upstream as
+        | { evalInTab?: (tabId: number, expression: string) => Promise<unknown> }
+        | undefined;
+      const nativeResult = await executeNativeModMethod(
+        method,
+        params,
+        method === "Mod.evalInTab" && typeof upstreamEval?.evalInTab === "function"
+          ? { debuggerEvalFallback: (tabId, expression) => upstreamEval.evalInTab!(tabId, expression) }
+          : undefined,
+      );
       const filteredResult = await this.runMiddleware("response", method, nativeResult, {
         cdpSessionId,
         request: { ...request, params },

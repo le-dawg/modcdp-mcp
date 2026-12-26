@@ -31,10 +31,11 @@ jobs:
       - name: Build Multi-Platform Binaries & Extension Bundles
         run: |
           VERSION="${{ github.ref_name }}"
+          CLEAN_VERSION="${VERSION#v}"
           mkdir -p dist
           
           # Compile multi-platform binaries
-          LDFLAGS="-s -w -X main.version=${VERSION}"
+          LDFLAGS="-s -w -X main.version=${CLEAN_VERSION}"
           GOARCH=arm64 GOOS=darwin go build -ldflags="${LDFLAGS}" -o dist/modcdp-mcp-darwin-arm64 ./cmd/modcdp-mcp/
           GOARCH=amd64 GOOS=darwin go build -ldflags="${LDFLAGS}" -o dist/modcdp-mcp-darwin-amd64 ./cmd/modcdp-mcp/
           GOARCH=amd64 GOOS=linux  go build -ldflags="${LDFLAGS}" -o dist/modcdp-mcp-linux-amd64  ./cmd/modcdp-mcp/
@@ -42,7 +43,7 @@ jobs:
           
           # Build and package extensions
           npm ci
-          node scripts/build-extensions.mjs
+          MODCDP_VERSION="${CLEAN_VERSION}" node scripts/build-extensions.mjs --no-reload
           tar -czf "dist/modcdp-extensions-${VERSION}.tar.gz" -C "$HOME/.config/modcdp-mcp/extensions" .
           
           # Generate SHA256 checksums

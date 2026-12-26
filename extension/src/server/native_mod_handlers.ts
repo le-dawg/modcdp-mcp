@@ -135,7 +135,14 @@ function pageEvalRunner(code: string) {
   })();
 }
 
-async function handleEvalInTab(params: Record<string, unknown>): Promise<ProtocolResult> {
+export interface NativeModExecutionOptions {
+  debuggerEvalFallback?: (tabId: number, expression: string) => Promise<unknown>;
+}
+
+async function handleEvalInTab(
+  params: Record<string, unknown>,
+  options: NativeModExecutionOptions = {},
+): Promise<ProtocolResult> {
   const scriptingApi = globalThis.chrome?.scripting;
   if (!scriptingApi?.executeScript) throw new Error("chrome.scripting.executeScript is unavailable");
   const tabId = Number(params.tab_id);
@@ -144,6 +151,7 @@ async function handleEvalInTab(params: Record<string, unknown>): Promise<Protoco
   if (!expression) throw new Error("expression is required");
 
   const requestedWorld = params.world === "MAIN" ? "MAIN" : "ISOLATED";
+  const cspPattern = /Content Security Policy|unsafe-eval|EvalError/i;
 
   const runInWorld = async (world: "ISOLATED" | "MAIN") => {
     const results = await scriptingApi.executeScript({
@@ -160,9 +168,19 @@ async function handleEvalInTab(params: Record<string, unknown>): Promise<Protoco
     requestedWorld === "MAIN" &&
     res?.ok === false &&
     typeof res.error === "string" &&
-    /Content Security Policy|unsafe-eval|EvalError/i.test(res.error)
+    cspPattern.test(res.error)
   ) {
     res = await runInWorld("ISOLATED");
+  }
+
+  if (
+    res?.ok === false &&
+    typeof res.error === "string" &&
+    cspPattern.test(res.error) &&
+    typeof options.debuggerEvalFallback === "function"
+  ) {
+    const fallbackVal = await options.debuggerEvalFallback(tabId, expression);
+    return { result: fallbackVal ?? null };
   }
 
   if (!res) {
@@ -461,7 +479,11 @@ async function handleReloadSelf(params: Record<string, unknown>): Promise<Protoc
   };
 }
 
-export async function executeNativeModMethod(method: string, rawParams: ProtocolParams = {}): Promise<ProtocolResult> {
+export async function executeNativeModMethod(
+  method: string,
+  rawParams: ProtocolParams = {},
+  options: NativeModExecutionOptions = {},
+): Promise<ProtocolResult> {
   const params = (rawParams && typeof rawParams === "object" ? rawParams : {}) as Record<string, unknown>;
   switch (method) {
     case "Mod.getActiveTab":
@@ -473,7 +495,7 @@ export async function executeNativeModMethod(method: string, rawParams: Protocol
     case "Mod.captureActiveTabScreenshot":
       return handleCaptureActiveTabScreenshot(params);
     case "Mod.evalInTab":
-      return handleEvalInTab(params);
+      return handleEvalInTab(params, options);
     case "Mod.domQuery":
       return handleDomQuery(params);
     case "Mod.openTab":
